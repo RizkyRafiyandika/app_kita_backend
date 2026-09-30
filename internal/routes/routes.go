@@ -23,20 +23,7 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 		})
 	})
 
-	// Dependency Injection template/boilerplate
-	repo := repository.NewTemplateRepository(db)
-	svc := service.NewTemplateService(repo)
-	h := handler.NewTemplateHandler(svc)
-
 	api := app.Group("/api/v1", middleware.RequireDeviceID())
-
-	// Endpoint template (bisa diganti sesuai modul Anda nantinya)
-	templates := api.Group("/templates")
-	templates.Get("/", h.GetAll)
-	templates.Get("/:id", h.GetByID)
-	templates.Post("/", h.Create)
-	templates.Put("/:id", h.Update)
-	templates.Delete("/:id", h.Delete)
 
 	signer := authn.NewSigner(jwtCfg.Key, authn.Options{Issuer: jwtCfg.Issuer, Audience: jwtCfg.Audience})
 	authSvc := service.NewAuthService(repository.NewAuthRepository(db), signer, service.AuthConfig{})

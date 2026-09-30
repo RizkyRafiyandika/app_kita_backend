@@ -29,7 +29,6 @@ func ConnectDB() *gorm.DB {
 
 	// Daftarkan model Anda di sini untuk AutoMigrate
 	if err := db.AutoMigrate(
-		&model.TemplateModel{},
 		&model.User{},
 		&model.Device{},
 		&model.Session{},

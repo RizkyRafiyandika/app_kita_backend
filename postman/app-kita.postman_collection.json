@@ -1,0 +1,276 @@
+{
+  "info": {
+    "name": "App Kita Backend",
+    "description": "Jalankan server dulu (`make run`). Urutan: Auth > Register (sekali) atau Login. Token tersimpan otomatis di variable `access_token` / `refresh_token`, dan semua request lain memakai Bearer {{access_token}}. Access token berupa JWT berumur 15 menit; kalau dapat 401 `token_expired`, jalankan Auth > Refresh. Detail: docs/auth.md.\n\nIsi variable `fcm_token` dengan token asli dari device untuk melihat notifikasi muncul. Dengan token palsu, FCM membalas 400 'not a valid FCM registration token', dan itu berarti kredensial Firebase sudah benar.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// device_id dibuat sekali per koleksi, meniru UUID yang dibuat app saat first launch.",
+          "if (!pm.collectionVariables.get(\"device_id\")) {",
+          "    pm.collectionVariables.set(\"device_id\", pm.variables.replaceIn(\"{{$guid}}\"));",
+          "}",
+          "",
+          "// Meniru interceptor Android: setiap request membawa X-Device-ID.",
+          "pm.request.headers.upsert({ key: \"X-Device-ID\", value: pm.collectionVariables.get(\"device_id\") });"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "email",
+      "value": "budi@example.com"
+    },
+    {
+      "key": "password",
+      "value": "rahasia123"
+    },
+    {
+      "key": "device_id",
+      "value": ""
+    },
+    {
+      "key": "access_token",
+      "value": ""
+    },
+    {
+      "key": "refresh_token",
+      "value": ""
+    },
+    {
+      "key": "fcm_token",
+      "value": "token-palsu-ganti-dengan-token-asli"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/health",
+        "auth": {
+          "type": "noauth"
+        }
+      }
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/v1/auth/register",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"app_version\": \"1.0.0\",\n  \"display_name\": \"Budi\"\n}"
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Simpan token supaya request lain otomatis memakai access token terbaru.",
+                  "const res = pm.response.json();",
+                  "if (res.data && res.data.access_token) {",
+                  "    pm.collectionVariables.set(\"access_token\", res.data.access_token);",
+                  "    pm.collectionVariables.set(\"refresh_token\", res.data.refresh_token);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/v1/auth/login",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"app_version\": \"1.0.0\"\n}"
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Simpan token supaya request lain otomatis memakai access token terbaru.",
+                  "const res = pm.response.json();",
+                  "if (res.data && res.data.access_token) {",
+                  "    pm.collectionVariables.set(\"access_token\", res.data.access_token);",
+                  "    pm.collectionVariables.set(\"refresh_token\", res.data.refresh_token);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refresh",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/v1/auth/refresh",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}"
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Simpan token supaya request lain otomatis memakai access token terbaru.",
+                  "const res = pm.response.json();",
+                  "if (res.data && res.data.access_token) {",
+                  "    pm.collectionVariables.set(\"access_token\", res.data.access_token);",
+                  "    pm.collectionVariables.set(\"refresh_token\", res.data.refresh_token);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Me",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/api/v1/me"
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/v1/auth/logout"
+          }
+        },
+        {
+          "name": "Logout All",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/v1/auth/logout-all"
+          }
+        },
+        {
+          "name": "JWKS (public key)",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/.well-known/jwks.json",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Device & Notifikasi",
+      "item": [
+        {
+          "name": "Register Device",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/v1/devices",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fcm_token\": \"{{fcm_token}}\",\n  \"app_version\": \"1.0.0\",\n  \"notif_enabled\": true,\n  \"exact_alarm_allowed\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "Send Notification to Device",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/v1/devices/{{device_id}}/notifications",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Tes App Kita\",\n  \"body\": \"Notifikasi dari backend\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send Notification to Raw Token",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/send-notification",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"target_token\": \"{{fcm_token}}\",\n  \"title\": \"Tes App Kita\",\n  \"body\": \"Notifikasi dari backend\"\n}"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

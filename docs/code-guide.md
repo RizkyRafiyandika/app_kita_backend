@@ -64,9 +64,10 @@ main
 **Login**
 
 ```
-POST /api/v1/auth/login
+POST /api/v1/auth/login                    (header X-Device-ID)
+ → middleware.RequireDeviceID                 dipasang di seluruh grup /api/v1
  → middleware.LimitByIP → middleware.LimitFailedLoginByEmail
- → AuthHandler.Login
+ → AuthHandler.Login → middleware.DeviceID
     → authService.Login
        ├─ parseDeviceID, NormalizeEmail
        ├─ repo.FindUserByEmail  → bcrypt (atau dummy bcrypt kalau email tidak ada)
@@ -82,7 +83,8 @@ POST /api/v1/auth/login
 
 ```
 GET /api/v1/me
- → middleware.RequireAuth → bearerToken → JWTVerifier.Verify → keyFor
+ → middleware.RequireDeviceID
+ → middleware.RequireAuth → bearerToken → JWTVerifier.Verify → keyFor → cocokkan header vs did
  → AuthHandler.Me → middleware.CurrentUser → authService.Me → repo.FindUserByID
 ```
 
@@ -90,7 +92,7 @@ GET /api/v1/me
 
 ```
 POST /api/v1/devices
- → middleware.RequireAuth
+ → middleware.RequireDeviceID → middleware.RequireAuth
  → middleware.RequireActiveSession → authService.CheckSession → repo.FindSessionByID
  → DeviceHandler.Register → deviceService.Register → deviceRepo.Upsert
 ```
@@ -98,7 +100,7 @@ POST /api/v1/devices
 **Refresh**
 
 ```
-POST /api/v1/auth/refresh → AuthHandler.Refresh → authService.Refresh
+POST /api/v1/auth/refresh → RequireDeviceID → AuthHandler.Refresh → authService.Refresh
    └─ repo.Transaction
         ├─ repo.FindRefreshTokenForUpdate(hashToken) → repo.FindSessionForUpdate
         ├─ ditolak? → repo.RevokeSession (kalau reuse / device lain) → error setelah commit
@@ -109,7 +111,7 @@ POST /api/v1/auth/refresh → AuthHandler.Refresh → authService.Refresh
 
 ```
 POST /api/v1/devices/:id/notifications
- → RequireAuth → RequireActiveSession
+ → RequireDeviceID → RequireAuth → RequireActiveSession
  → NotificationHandler.SendToDevice → notificationService.SendToDevice
      → deviceRepo.FindByID → SendToToken → fcmNotifier.Send
           └─ token mati → deviceRepo.ClearToken
@@ -175,7 +177,8 @@ Catatan:
 
 Satu-satunya tempat yang merakit dependensi (*dependency injection* manual) dan memasang URL:
 
-1. `/health`, lalu modul contoh `/api/v1/templates`.
+1. `/health`, lalu grup `/api/v1` yang dipasangi `middleware.RequireDeviceID()`: semua route di
+   dalamnya wajib membawa header `X-Device-ID`.
 2. Auth: `authn.NewSigner` → `service.NewAuthService` → `handler.NewAuthHandler`, lalu membuat
    dua middleware: `requireAuth` (verifikasi JWT) dan `requireActiveSession` (cek sesi di DB).
 3. `/.well-known/jwks.json` untuk service lain.
@@ -197,12 +200,12 @@ error response) atau meneruskannya (`c.Next()`).
 
 | Function | Yang dikerjakan |
 |---|---|
-| [`RequireAuth`](../internal/middleware/auth.go#L21) | ambil token dari header → `Verifier.Verify` (cek tanda tangan JWT, tanpa DB) → simpan `Principal` di context request → `c.Next()` |
-| [`RequireActiveSession`](../internal/middleware/auth.go#L46) | dipasang **setelah** `RequireAuth`. Ambil `SessionID` dari `Principal` → `CheckSession` ke DB → tolak kalau sesi sudah dicabut. Kalau `SessionID` kosong (route salah susun), langsung tolak tanpa query |
-| [`CurrentUser`](../internal/middleware/auth.go#L62) | dipakai handler untuk membaca `Principal` yang disimpan `RequireAuth` |
-| [`Unauthorized`](../internal/middleware/auth.go#L67) | balas 401 + header `WWW-Authenticate: Bearer` + JSON `{status, code, message}` |
-| [`authFailure`](../internal/middleware/auth.go#L76) | ubah error jadi respons: `ErrTokenExpired` → `token_expired`, `ErrTokenInvalid` → `token_invalid`, selain itu log + 500 |
-| [`bearerToken`](../internal/middleware/auth.go#L91) | pecah header `Authorization: Bearer xxx` → `xxx`. Kata "Bearer" tidak peka huruf besar/kecil; token kosong ditolak |
+| [`RequireAuth`](../internal/middleware/auth.go#L21) | ambil token dari header → `Verifier.Verify` (cek tanda tangan JWT, tanpa DB) → kalau ada `DeviceID(c)`, harus sama dengan `did` di token → simpan `Principal` di context request → `c.Next()` |
+| [`RequireActiveSession`](../internal/middleware/auth.go#L52) | dipasang **setelah** `RequireAuth`. Ambil `SessionID` dari `Principal` → `CheckSession` ke DB → tolak kalau sesi sudah dicabut. Kalau `SessionID` kosong (route salah susun), langsung tolak tanpa query |
+| [`CurrentUser`](../internal/middleware/auth.go#L68) | dipakai handler untuk membaca `Principal` yang disimpan `RequireAuth` |
+| [`Unauthorized`](../internal/middleware/auth.go#L73) | balas 401 + header `WWW-Authenticate: Bearer` + JSON `{status, code, message}` |
+| [`authFailure`](../internal/middleware/auth.go#L82) | ubah error jadi respons: `ErrTokenExpired` → `token_expired`, `ErrTokenInvalid` → `token_invalid`, selain itu log + 500 |
+| [`bearerToken`](../internal/middleware/auth.go#L97) | pecah header `Authorization: Bearer xxx` → `xxx`. Kata "Bearer" tidak peka huruf besar/kecil; token kosong ditolak |
 
 `SessionChecker` adalah interface kecil berisi satu method `CheckSession`. Middleware tidak
 bergantung ke seluruh `AuthService`, cukup ke kemampuan yang ia butuhkan. Ini juga yang membuat
@@ -210,6 +213,17 @@ middleware mudah dites dengan stub.
 
 `principalKey struct{}` dipakai sebagai kunci penyimpanan di context. Karena tipenya privat,
 tidak ada kode lain yang bisa menimpa atau membaca nilai itu secara tidak sengaja.
+
+### `device.go` — template metadata klien
+
+| Function | Yang dikerjakan |
+|---|---|
+| [`RequireDeviceID`](../internal/middleware/device.go#L19) | baca header `X-Device-ID` → harus UUID (kalau tidak, 400 `validation_error`) → simpan dalam bentuk baku (huruf kecil) di context. Dipasang sekali di grup `/api/v1` |
+| [`DeviceID`](../internal/middleware/device.go#L37) | dipakai handler mana pun untuk mengambil device id yang sudah divalidasi. Kosong kalau route tidak melewati `RequireDeviceID` |
+
+Konstanta `HeaderXDeviceID` menyimpan nama header di satu tempat. Pola ini bisa ditiru untuk
+metadata klien lain (misalnya `X-App-Version`): satu middleware yang membaca + memvalidasi, satu
+function untuk mengambilnya.
 
 ### `ratelimit.go`
 
@@ -231,9 +245,9 @@ tidak berisi logika bisnis.
 | Function | Yang dikerjakan | Status sukses |
 |---|---|---|
 | [`NewAuthHandler`](../internal/handler/auth_handler.go#L19) | simpan service + JWKS | – |
-| [`Register`](../internal/handler/auth_handler.go#L24) | bind `RegisterRequest` → `service.Register` | 201 + token |
-| [`Login`](../internal/handler/auth_handler.go#L37) | bind `LoginRequest` → `service.Login` | 200 + token |
-| [`Refresh`](../internal/handler/auth_handler.go#L51) | bind `RefreshRequest` → `service.Refresh` | 200 + token |
+| [`Register`](../internal/handler/auth_handler.go#L24) | bind `RegisterRequest` → `service.Register(DeviceID(c), ...)` | 201 + token |
+| [`Login`](../internal/handler/auth_handler.go#L37) | bind `LoginRequest` → `service.Login(DeviceID(c), ...)` | 200 + token |
+| [`Refresh`](../internal/handler/auth_handler.go#L51) | bind `RefreshRequest` → `service.Refresh(DeviceID(c), ...)` | 200 + token |
 | [`Logout`](../internal/handler/auth_handler.go#L65) | `CurrentUser` → `service.Logout` | 200 |
 | [`LogoutAll`](../internal/handler/auth_handler.go#L76) | `CurrentUser` → `service.LogoutAll` | 200 |
 | [`Me`](../internal/handler/auth_handler.go#L86) | `CurrentUser` → `service.Me` | 200 + user |
@@ -258,15 +272,6 @@ tidak berisi logika bisnis.
 | [`SendToDevice`](../internal/handler/notification_handler.go#L49) | kirim ke device `:id` milik user yang login |
 | [`notificationError`](../internal/handler/notification_handler.go#L69) | input salah → 400, device tidak ada → 404, token FCM mati → 410, device belum punya token → 422, FCM gagal → 502 |
 
-### `template_handler.go` (modul contoh)
-
-[`GetAll`](../internal/handler/template_handler.go#L20),
-[`GetByID`](../internal/handler/template_handler.go#L34),
-[`Create`](../internal/handler/template_handler.go#L57),
-[`Update`](../internal/handler/template_handler.go#L81),
-[`Delete`](../internal/handler/template_handler.go#L113): CRUD standar. `:id` diubah ke angka
-dengan `strconv.Atoi`; kalau gagal → 400. Ini contoh pola dasar handler dari template awal.
-
 ---
 
 ## 6. Service — `internal/service`
@@ -281,16 +286,16 @@ mengecek satu error untuk membalas 400.
 
 | Function | Yang dikerjakan |
 |---|---|
-| [`NewAuthService`](../internal/service/auth_service.go#L67) | isi default (refresh 30 hari, bcrypt cost 12, jam UTC), lalu buat **dummy bcrypt hash** untuk login dengan email yang tidak terdaftar |
-| [`Register`](../internal/service/auth_service.go#L86) | validasi email / password / `device_id` / nama → bcrypt password → **satu transaksi**: `CreateUser` (duplikat → `ErrEmailTaken`) + `openSession` |
-| [`Login`](../internal/service/auth_service.go#L136) | cari user by email. Tidak ada → tetap jalankan bcrypt ke dummy hash, lalu `ErrInvalidCredentials`. Password salah → error yang sama. Cocok → transaksi `openSession` |
-| [`Refresh`](../internal/service/auth_service.go#L219) | tukar refresh token (lihat penjelasan di bawah) |
-| [`Logout`](../internal/service/auth_service.go#L305) | transaksi: cabut sesi ini + lepas `fcm_token` device-nya |
-| [`LogoutAll`](../internal/service/auth_service.go#L315) | transaksi: cabut semua sesi user + lepas `fcm_token` semua device-nya |
-| [`Me`](../internal/service/auth_service.go#L325) | ambil profil user. User sudah terhapus → dianggap sesi tidak berlaku |
-| [`CheckSession`](../internal/service/auth_service.go#L337) | cari sesi by id. Tidak ada atau sudah dicabut → `ErrTokenInvalid`. Dipakai `RequireActiveSession` |
+| [`NewAuthService`](../internal/service/auth_service.go#L68) | isi default (refresh 30 hari, bcrypt cost 12, jam UTC), lalu buat **dummy bcrypt hash** untuk login dengan email yang tidak terdaftar |
+| [`Register`](../internal/service/auth_service.go#L87) | validasi email / password / nama + device id (dari header, lewat parameter `rawDeviceID`) → bcrypt password → **satu transaksi**: `CreateUser` (duplikat → `ErrEmailTaken`) + `openSession` |
+| [`Login`](../internal/service/auth_service.go#L137) | cari user by email. Tidak ada → tetap jalankan bcrypt ke dummy hash, lalu `ErrInvalidCredentials`. Password salah → error yang sama. Cocok → transaksi `openSession` |
+| [`Refresh`](../internal/service/auth_service.go#L220) | tukar refresh token (lihat penjelasan di bawah) |
+| [`Logout`](../internal/service/auth_service.go#L306) | transaksi: cabut sesi ini + lepas `fcm_token` device-nya |
+| [`LogoutAll`](../internal/service/auth_service.go#L316) | transaksi: cabut semua sesi user + lepas `fcm_token` semua device-nya |
+| [`Me`](../internal/service/auth_service.go#L326) | ambil profil user. User sudah terhapus → dianggap sesi tidak berlaku |
+| [`CheckSession`](../internal/service/auth_service.go#L338) | cari sesi by id. Tidak ada atau sudah dicabut → `ErrTokenInvalid`. Dipakai `RequireActiveSession` |
 
-#### [`openSession`](../internal/service/auth_service.go#L173)
+#### [`openSession`](../internal/service/auth_service.go#L174)
 
 Dipakai bersama oleh `Register` dan `Login`, dan selalu dijalankan di dalam transaksi:
 
@@ -300,9 +305,9 @@ Dipakai bersama oleh `Register` dan `Login`, dan selalu dijalankan di dalam tran
 4. `issuer.Issue` → access token JWT.
 5. Rakit `AuthResponse` dengan `tokenPair`.
 
-#### [`Refresh`](../internal/service/auth_service.go#L219), langkah demi langkah
+#### [`Refresh`](../internal/service/auth_service.go#L220), langkah demi langkah
 
-1. Validasi input: refresh token tidak kosong, `device_id` berupa UUID.
+1. Validasi input: refresh token tidak kosong, device id (dari header) berupa UUID.
 2. Buka transaksi. Cari refresh token dari hash-nya **dengan lock** (`FOR UPDATE`), lalu sesinya.
 3. Tolak kalau: sesi sudah dicabut, token sudah pernah dipakai (**reuse** → cabut sesi), device
    berbeda (cabut sesi), atau token kedaluwarsa.
@@ -318,15 +323,15 @@ malah tetap hidup.
 
 | Function | Yang dikerjakan |
 |---|---|
-| [`tokenPair`](../internal/service/auth_service.go#L351) | rakit `TokenPair`. `expires_in` dihitung dari waktu kedaluwarsa JWT yang sebenarnya |
-| [`principalOf`](../internal/service/auth_service.go#L362) | ubah baris `Session` jadi `Principal` (isi klaim JWT) |
-| [`NormalizeEmail`](../internal/service/auth_service.go#L368) | huruf kecil + buang spasi. Dipakai juga oleh rate limiter supaya `Budi@X.com` dan `budi@x.com` berbagi jatah |
-| [`validateEmail`](../internal/service/auth_service.go#L372) | format email valid, tanpa bentuk `Nama <email>`, maksimal 254 karakter |
-| [`validatePassword`](../internal/service/auth_service.go#L382) | minimal 8 karakter, maksimal 72 byte (batas bcrypt) |
-| [`parseDeviceID`](../internal/service/auth_service.go#L392) | `device_id` harus UUID; dinormalisasi ke huruf kecil |
-| [`newToken`](../internal/service/auth_service.go#L402) | refresh token: 32 byte acak `crypto/rand`, base64url |
-| [`hashToken`](../internal/service/auth_service.go#L410) | SHA-256 hex, untuk disimpan dan dicari di DB |
-| [`newID`](../internal/service/auth_service.go#L415) | UUIDv7 (urut waktu, bagus untuk index) |
+| [`tokenPair`](../internal/service/auth_service.go#L352) | rakit `TokenPair`. `expires_in` dihitung dari waktu kedaluwarsa JWT yang sebenarnya |
+| [`principalOf`](../internal/service/auth_service.go#L363) | ubah baris `Session` jadi `Principal` (isi klaim JWT) |
+| [`NormalizeEmail`](../internal/service/auth_service.go#L369) | huruf kecil + buang spasi. Dipakai juga oleh rate limiter supaya `Budi@X.com` dan `budi@x.com` berbagi jatah |
+| [`validateEmail`](../internal/service/auth_service.go#L373) | format email valid, tanpa bentuk `Nama <email>`, maksimal 254 karakter |
+| [`validatePassword`](../internal/service/auth_service.go#L383) | minimal 8 karakter, maksimal 72 byte (batas bcrypt) |
+| [`parseDeviceID`](../internal/service/auth_service.go#L395) | device id harus UUID; dinormalisasi ke huruf kecil. Tetap dicek walaupun `RequireDeviceID` sudah memvalidasi: service menjaga aturannya sendiri, tidak bergantung pada pemanggil |
+| [`newToken`](../internal/service/auth_service.go#L405) | refresh token: 32 byte acak `crypto/rand`, base64url |
+| [`hashToken`](../internal/service/auth_service.go#L413) | SHA-256 hex, untuk disimpan dan dicari di DB |
+| [`newID`](../internal/service/auth_service.go#L418) | UUIDv7 (urut waktu, bagus untuk index) |
 
 ### `device_service.go`
 
@@ -343,15 +348,6 @@ malah tetap hidup.
 | [`NewNotificationService`](../internal/service/notification_service.go#L29) | simpan notifier + repository device |
 | [`SendToToken`](../internal/service/notification_service.go#L33) | kirim lewat notifier. Kalau FCM bilang token mati, hapus token itu dari device mana pun supaya tidak dicoba terus |
 | [`SendToDevice`](../internal/service/notification_service.go#L50) | id harus UUID → cari device → device milik user lain dianggap **tidak ada** (404, bukan 403, supaya keberadaannya tidak bocor) → belum punya token → `ErrDeviceNoToken` → `SendToToken` |
-
-### `template_service.go` (modul contoh)
-
-[`GetAll`](../internal/service/template_service.go#L26),
-[`GetByID`](../internal/service/template_service.go#L30),
-[`Create`](../internal/service/template_service.go#L34) (nama wajib),
-[`Update`](../internal/service/template_service.go#L49) (cari dulu, ubah nama kalau diisi),
-[`Delete`](../internal/service/template_service.go#L65) (cari dulu, baru hapus). Contoh pola dasar
-service dari template awal: tanpa `ctx`, karena ditulis sebelum aturan PRD §13.
 
 ---
 
@@ -422,11 +418,6 @@ aturan bisnis.
 | [`FindByID`](../internal/repository/device_repository.go#L47) | `SELECT devices WHERE id = ?` |
 | [`ClearToken`](../internal/repository/device_repository.go#L55) | `fcm_token = NULL` untuk token yang dinyatakan mati oleh FCM |
 
-### `template_repository.go` (modul contoh)
-
-`FindAll`, `FindByID`, `Create`, `Update` (`Save`), `Delete` (soft delete lewat
-`gorm.DeletedAt`). Pola dasar repository dari template awal.
-
 ---
 
 ## 9. Notifier — `internal/notifier`
@@ -447,8 +438,8 @@ Model tidak punya function, hanya struct. Ada dua jenis:
 
 | Jenis | Struct | Keterangan |
 |---|---|---|
-| Tabel | [`User`](../internal/model/user.go), [`Device`](../internal/model/device.go), [`Session`, `RefreshToken`](../internal/model/session.go), [`TemplateModel`](../internal/model/template.go) | tag `gorm:"..."` menentukan kolom, index, dan foreign key. Field pointer (`*User`, `*Device`) hanya untuk membuat foreign key `ON DELETE CASCADE`, tidak pernah diisi |
-| DTO | [`RegisterRequest`, `LoginRequest`, `RefreshRequest`, `TokenPair`, `AuthResponse`](../internal/model/auth.go), `RegisterDeviceRequest`, `SendDeviceNotificationRequest`, `Create/UpdateTemplateRequest` | bentuk JSON request dan response. `json:"-"` (misalnya `PasswordHash`) berarti field itu tidak pernah dikirim ke klien |
+| Tabel | [`User`](../internal/model/user.go), [`Device`](../internal/model/device.go), [`Session`, `RefreshToken`](../internal/model/session.go) | tag `gorm:"..."` menentukan kolom, index, dan foreign key. Field pointer (`*User`, `*Device`) hanya untuk membuat foreign key `ON DELETE CASCADE`, tidak pernah diisi |
+| DTO | [`RegisterRequest`, `LoginRequest`, `RefreshRequest`, `TokenPair`, `AuthResponse`](../internal/model/auth.go), `RegisterDeviceRequest`, `SendDeviceNotificationRequest` | bentuk JSON request dan response. `json:"-"` (misalnya `PasswordHash`) berarti field itu tidak pernah dikirim ke klien |
 
 Konstanta `Revoke*` di [session.go](../internal/model/session.go) adalah nilai yang boleh mengisi
 `sessions.revoke_reason`.
@@ -466,7 +457,8 @@ make test
 | [authn/jwt_test.go](../internal/authn/jwt_test.go) | terbit + verifikasi JWT, kedaluwarsa, 10 jenis token yang wajib ditolak, test vector RFC 8037 | key Ed25519 asli yang dibuat per test |
 | [service/auth_service_test.go](../internal/service/auth_service_test.go) | register, login, rotasi, reuse, logout, `CheckSession` | `fakeAuthRepo` (map di memori) + `fakeClock` (jam palsu, jadi "30 hari kemudian" bisa dites dalam milidetik) |
 | [service/notification_service_test.go](../internal/service/notification_service_test.go) | kirim notifikasi, token mati dihapus, device milik orang lain | `fakeNotifier` + `fakeDeviceRepo` |
-| [middleware/auth_test.go](../internal/middleware/auth_test.go) | kode error `RequireAuth` dan `RequireActiveSession` | `stubVerifier` + `stubChecker`, request lewat `app.Test` |
+| [middleware/auth_test.go](../internal/middleware/auth_test.go) | kode error `RequireAuth` dan `RequireActiveSession`, header device vs token | `stubVerifier` + `stubChecker`, request lewat `app.Test` |
+| [middleware/device_test.go](../internal/middleware/device_test.go) | header wajib, harus UUID, dinormalisasi | request lewat `app.Test` |
 
 Semua test berjalan tanpa database dan tanpa Firebase, karena setiap layer hanya bergantung
 pada interface dari layer di bawahnya.

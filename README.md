@@ -49,13 +49,16 @@ kontrak API, dan panduan klien ada di [docs/auth.md](docs/auth.md).
 
 ```bash
 # login → simpan access_token & refresh_token
-POST /api/v1/auth/login   { "email": "...", "password": "...", "device_id": "<uuid>" }
+POST /api/v1/auth/login   { "email": "...", "password": "..." }
 
 # request terproteksi
 GET  /api/v1/me           Authorization: Bearer <access_token>
 
 # access token habis (401 code=token_expired) → tukar refresh token
-POST /api/v1/auth/refresh { "refresh_token": "...", "device_id": "<uuid>" }
+POST /api/v1/auth/refresh { "refresh_token": "..." }
+
+# semua request /api/v1 di atas wajib membawa header:
+X-Device-ID: <uuid instalasi aplikasi>
 ```
 
 Tanpa private key JWT server berhenti saat start. Buat dengan `make jwt-key`, atau set
@@ -74,11 +77,6 @@ semua instance API harus memakai key yang sama.
 | POST   | `/api/v1/auth/logout`   | Bearer | cabut sesi ini |
 | POST   | `/api/v1/auth/logout-all` | Bearer + sesi | cabut semua sesi user |
 | GET    | `/api/v1/me`            | Bearer | profil user |
-| GET    | `/api/v1/templates`     |        | list             |
-| GET    | `/api/v1/templates/:id` |        | detail           |
-| POST   | `/api/v1/templates`     |        | create           |
-| PUT    | `/api/v1/templates/:id` |        | update           |
-| DELETE | `/api/v1/templates/:id` |        | delete (soft)    |
 | POST   | `/api/v1/devices`       | Bearer + sesi | daftar / refresh token FCM device milik sesi |
 | POST   | `/api/v1/devices/:id/notifications` | Bearer + sesi | kirim notifikasi uji ke device sendiri |
 | POST   | `/api/send-notification` | Bearer + sesi | kirim ke token FCM mentah (uji coba, hapus sebelum production) |
@@ -99,9 +97,6 @@ Authorization: Bearer <access_token>
 Kirim notifikasi: `410` berarti token mati (sudah dihapus dari DB, device perlu daftar
 ulang), `422` device belum punya token, `404` device tidak ada atau milik user lain, `502` FCM gagal.
 
-`templates` adalah modul contoh — copy polanya untuk entitas baru, lalu daftarkan
-model di `internal/config/db.go` (AutoMigrate) dan route di `internal/routes/routes.go`.
-
 ## Menambah modul baru
 
 1. `internal/model/<nama>.go` — struct + DTO
@@ -113,11 +108,14 @@ model di `internal/config/db.go` (AutoMigrate) dan route di `internal/routes/rou
 
 Kalau route butuh login, pasang `requireAuth` di depan handler, dan tambah
 `requireActiveSession` untuk aksi yang mengubah data penting (lihat [docs/auth.md](docs/auth.md) §1.9).
-Ambil user dari `middleware.CurrentUser(c)`, jangan pernah dari body request.
+Ambil user dari `middleware.CurrentUser(c)` dan device dari `middleware.DeviceID(c)`, jangan
+pernah dari body request.
 
 ## Konvensi
 
 - **Import:** grup pertama paket modul + standard library, grup kedua pihak ketiga.
+- **Metadata klien lewat header, bukan body.** `X-Device-ID` wajib di semua `/api/v1`, divalidasi
+  sekali oleh `middleware.RequireDeviceID`. Body hanya berisi data milik request itu.
 - **Respons sukses:** `{"status": "success", "message": "...", "data": ...}`.
 - **Respons error:** `{"status": "error", "message": "..."}`. Tambahkan `"code"` kalau klien
   perlu bereaksi otomatis terhadap error itu (contoh: auth, `token_expired` → refresh).
