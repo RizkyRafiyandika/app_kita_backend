@@ -2,7 +2,10 @@ package main
 
 import (
 	"app-kita/internal/config"
+	"app-kita/internal/notifier"
 	"app-kita/internal/routes"
+	"log"
+	"os"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -10,12 +13,15 @@ import (
 func main() {
 	app := fiber.New()
 
-	// Inisialisasi Database
 	db := config.ConnectDB()
 
-	// Daftarkan Routes
-	routes.SetupRoutes(app, db)
+	notif := notifier.NewFCM(config.InitFirebase())
+	jwtCfg := config.LoadJWT()
 
-	// Jalankan Server
-	app.Listen(":8080")
+	routes.SetupRoutes(app, db, notif, jwtCfg)
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	log.Fatal(app.Listen(":" + port))
 }

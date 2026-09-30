@@ -1,0 +1,43 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func getEnv(key, defaultValue string) string {
+	if val := os.Getenv(key); val != "" {
+		return val
+	}
+	return defaultValue
+}
+
+// findInModule mencari file relatif dari working directory ke atas sampai root modul (folder
+// yang berisi go.mod), supaya `go run` dari cmd/api maupun dari root repo sama-sama menemukan
+// file seperti serviceAccountKey.json dan jwt_private.pem.
+func findInModule(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		_, err := os.Stat(path)
+		return path, err
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+
+	for dir := cwd; ; {
+		candidate := filepath.Join(dir, path)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, nil
+		}
+
+		_, modErr := os.Stat(filepath.Join(dir, "go.mod"))
+		parent := filepath.Dir(dir)
+		if modErr == nil || parent == dir {
+			return "", fmt.Errorf("%s (dicari dari %s sampai root modul)", path, cwd)
+		}
+		dir = parent
+	}
+}

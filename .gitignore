@@ -23,3 +23,12 @@ go.work
 
 # Build output
 bin/
+
+# Firebase service account (secret)
+serviceAccountKey.json
+
+# Private key penanda tangan JWT (secret)
+*.pem
+
+# macOS
+.DS_Store
