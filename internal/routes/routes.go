@@ -56,6 +56,9 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	devices.Post("/", deviceHandler.Register)
 	devices.Post("/:id/notifications", notifHandler.SendToDevice)
 
+	syncHandler := handler.NewSyncHandler(service.NewSyncService(repository.NewSyncRepository(db)))
+	api.Post("/sync", requireAuth, requireActiveSession, syncHandler.Sync)
+
 	// Kirim ke token mentah, untuk uji coba. Hapus sebelum production: user mana pun yang
 	// login bisa memakai kredensial Firebase server untuk push ke token apa saja.
 	app.Post("/api/send-notification", requireAuth, requireActiveSession, notifHandler.SendNotification)

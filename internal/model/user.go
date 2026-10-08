@@ -3,9 +3,11 @@ package model
 import "time"
 
 type User struct {
-	ID           string    `gorm:"type:uuid;primaryKey" json:"id"`
-	Email        string    `gorm:"not null;uniqueIndex" json:"email"`
-	PasswordHash string    `gorm:"not null" json:"-"`
-	DisplayName  string    `gorm:"type:varchar(100)" json:"display_name"`
-	CreatedAt    time.Time `gorm:"not null" json:"created_at"`
+	ID           string     `gorm:"type:uuid;primaryKey" json:"id"`
+	Email        string     `gorm:"not null;uniqueIndex" json:"email"`
+	PasswordHash string     `gorm:"not null" json:"-"`
+	DisplayName  string     `gorm:"type:varchar(100)" json:"display_name"`
+	CreatedAt    time.Time  `gorm:"not null" json:"created_at"`
+	HorizonUntil *time.Time `json:"-"`
+	LastSyncAt   *time.Time `json:"-"`
 }
