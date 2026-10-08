@@ -24,5 +24,17 @@ services:
     depends_on:
       - postgres
 
+  # Penyimpanan penghitung rate limit bersama. Opsional di dev: tanpa REDIS_HOST, API jatuh ke
+  # storage memori. Wajib kalau API jalan lebih dari satu instance (lihat README §Rate limit).
+  redis:
+    image: redis:7-alpine
+    container_name: redis_app_kita
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_app_kita_data:/data
+
 volumes:
   postgres_baru_data:
+  redis_app_kita_data:

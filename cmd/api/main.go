@@ -17,8 +17,9 @@ func main() {
 
 	notif := notifier.NewFCM(config.InitFirebase())
 	jwtCfg := config.LoadJWT()
+	rlStore := config.LoadRateLimitStorage()
 
-	routes.SetupRoutes(app, db, notif, jwtCfg)
+	routes.SetupRoutes(app, db, notif, jwtCfg, rlStore)
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"

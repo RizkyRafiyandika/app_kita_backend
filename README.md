@@ -120,3 +120,36 @@ pernah dari body request.
 - **Respons error:** `{"status": "error", "message": "..."}`. Tambahkan `"code"` kalau klien
   perlu bereaksi otomatis terhadap error itu (contoh: auth, `token_expired` → refresh).
 - **Sebelum commit:** `make test`, `make vet`, `make lint`.
+
+## Rate limit
+
+Endpoint auth dibatasi untuk meredam brute force / credential stuffing:
+
+| Endpoint              | Batas                         | Kunci     |
+|-----------------------|-------------------------------|-----------|
+| `POST /auth/register` | 10 / 10 menit                 | per IP    |
+| `POST /auth/login`    | 30 / menit                    | per IP    |
+| `POST /auth/login`    | 5 percobaan **gagal** / 15 menit | per email |
+| `POST /auth/refresh`  | 60 / menit                    | per IP    |
+
+Dua dimensi (IP + email) saling menutup: per-IP meredam satu mesin yang membanjiri, per-email
+meredam tebak password satu akun yang disebar ke banyak IP. Login **sukses** tidak mengurangi
+jatah per-email. Request yang melewati batas dibalas `429` dengan `code=rate_limited`.
+
+**Penyimpanan penghitung.** Default di memori proses: cukup untuk **satu** instance, tapi hilang
+saat restart dan tidak dibagi antar-instance (batas efektif terkali jumlah instance). Untuk deploy
+multi-instance, arahkan ke Redis lewat env:
+
+```
+REDIS_HOST=localhost   # kosong = pakai memori
+REDIS_PORT=6379
+REDIS_USERNAME=
+REDIS_PASSWORD=
+REDIS_DB=0
+```
+
+`make db-up` sudah menyalakan Redis di `:6379`. Semua instance API harus menunjuk Redis yang sama.
+
+**Di balik reverse proxy** (Nginx / Cloudflare / load balancer), `c.IP()` bisa jadi IP proxy
+sehingga limit per-IP berlaku ke semua user sekaligus. Set `fiber.Config.TrustProxy` +
+`ProxyHeader` saat deploy supaya IP klien asli yang terbaca.

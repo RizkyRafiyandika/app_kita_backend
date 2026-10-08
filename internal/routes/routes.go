@@ -14,7 +14,10 @@ import (
 	"gorm.io/gorm"
 )
 
-func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg config.JWTConfig) {
+// rlStore adalah tempat penyimpanan penghitung rate limit. nil berarti tiap limiter memakai
+// storage memorinya sendiri (lihat middleware.LimitByIP); isi dengan Redis untuk deploy
+// multi-instance (lihat config.LoadRateLimitStorage).
+func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg config.JWTConfig, rlStore fiber.Storage) {
 	// Health check endpoint
 	app.Get("/health", func(c fiber.Ctx) error {
 		return c.JSON(fiber.Map{
@@ -36,13 +39,13 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 
 	// Fiber menjalankan handler sesuai urutan argumen: middleware harus di depan handler.
 	auth := api.Group("/auth")
-	auth.Post("/register", middleware.LimitByIP(10, 10*time.Minute), authHandler.Register)
+	auth.Post("/register", middleware.LimitByIP("register", 10, 10*time.Minute, rlStore), authHandler.Register)
 	auth.Post("/login",
-		middleware.LimitByIP(30, time.Minute),
-		middleware.LimitFailedLoginByEmail(5, 15*time.Minute),
+		middleware.LimitByIP("login", 30, time.Minute, rlStore),
+		middleware.LimitFailedLoginByEmail("login", 5, 15*time.Minute, rlStore),
 		authHandler.Login,
 	)
-	auth.Post("/refresh", authHandler.Refresh)
+	auth.Post("/refresh", middleware.LimitByIP("refresh", 60, time.Minute, rlStore), authHandler.Refresh)
 	auth.Post("/logout", requireAuth, authHandler.Logout)
 	auth.Post("/logout-all", requireAuth, requireActiveSession, authHandler.LogoutAll)
 	api.Get("/me", requireAuth, authHandler.Me)
