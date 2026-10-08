@@ -1,4 +1,4 @@
-.PHONY: run build test tidy vet lint db-up db-down jwt-key
+.PHONY: run build test tidy vet lint db-up db-down jwt-key migrate-up migrate-down migrate-status migrate-redo
 
 APP := bin/app-kita
 
@@ -28,3 +28,15 @@ db-down:
 
 jwt-key:
 	go run ./cmd/jwtkey
+
+migrate-up:
+	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate up
+
+migrate-down:
+	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate down
+
+migrate-status:
+	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate status
+
+migrate-redo:
+	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate redo
