@@ -1,0 +1,16 @@
+{
+  "id": "0191a3b4-0000-7000-8000-000000000003",
+  "patient_id": "0191a3b4-0000-7000-8000-000000000002",
+  "item_id": "0191a3b4-0000-7000-8000-000000000001",
+  "due_at": "2026-10-01T00:00:00Z",
+  "window_min": 120,
+  "local_label": "07:00",
+  "local_date": "2026-10-01",
+  "delivery_state": "SHOWN",
+  "fired_at": "2026-10-01T00:01:12Z",
+  "outcome": "TAKEN",
+  "acted_at": "2026-10-01T00:05:00Z",
+  "notify_observer": true,
+  "origin_device": "0191a3b4-0000-7000-8000-000000000004",
+  "client_rev": 3
+}

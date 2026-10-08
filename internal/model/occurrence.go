@@ -1,0 +1,44 @@
+package model
+
+import "time"
+
+const (
+	DeliveryUnknown    = "UNKNOWN"
+	DeliveryShown      = "SHOWN"
+	DeliverySuppressed = "SUPPRESSED"
+
+	OutcomeNone    = "NONE"
+	OutcomeTaken   = "TAKEN"
+	OutcomeSkipped = "SKIPPED"
+	OutcomeSnoozed = "SNOOZED"
+
+	StatusPending    = "PENDING"
+	StatusTaken      = "TAKEN"
+	StatusSkipped    = "SKIPPED"
+	StatusMissed     = "MISSED"
+	StatusUnreminded = "UNREMINDED"
+)
+
+type Occurrence struct {
+	ID             string     `gorm:"type:uuid;primaryKey" json:"id"`
+	PatientID      string     `gorm:"type:uuid;not null;index" json:"patient_id"`
+	Patient        *User      `gorm:"foreignKey:PatientID" json:"-"`
+	ItemID         string     `gorm:"type:uuid;not null" json:"item_id"` // OPAK, sengaja tanpa FK (§5.2)
+	DueAt          time.Time  `gorm:"not null" json:"due_at"`
+	WindowMin      int        `gorm:"not null;default:120" json:"window_min"`
+	LocalLabel     string     `gorm:"not null" json:"local_label"`
+	LocalDate      DateOnly   `gorm:"type:date;not null" json:"local_date"`
+	DeliveryState  string     `gorm:"not null;default:UNKNOWN" json:"delivery_state"`
+	FiredAt        *time.Time `json:"fired_at"`
+	Outcome        string     `gorm:"not null;default:NONE" json:"outcome"`
+	ActedAt        *time.Time `json:"acted_at"`
+	NotifyObserver bool       `gorm:"not null;default:true" json:"notify_observer"`
+	OriginDevice   string     `gorm:"type:uuid;not null" json:"origin_device"`
+	Device         *Device    `gorm:"foreignKey:OriginDevice" json:"-"`
+	ClientRev      int64      `gorm:"not null;default:0" json:"client_rev"`
+}
+
+type OccurrenceWithStatus struct {
+	Occurrence
+	Status string `gorm:"column:status" json:"status"`
+}
