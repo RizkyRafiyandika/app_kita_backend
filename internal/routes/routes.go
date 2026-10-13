@@ -6,6 +6,7 @@ import (
 	"app-kita/internal/handler"
 	"app-kita/internal/middleware"
 	"app-kita/internal/notifier"
+	"app-kita/internal/ratelimit"
 	"app-kita/internal/repository"
 	"app-kita/internal/service"
 	"time"
@@ -14,10 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// rlStore adalah tempat penyimpanan penghitung rate limit. nil berarti tiap limiter memakai
-// storage memorinya sendiri (lihat middleware.LimitByIP); isi dengan Redis untuk deploy
-// multi-instance (lihat config.LoadRateLimitStorage).
-func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg config.JWTConfig, rlStore fiber.Storage) {
+func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg config.JWTConfig, limiter ratelimit.Limiter) {
 	// Health check endpoint
 	app.Get("/health", func(c fiber.Ctx) error {
 		return c.JSON(fiber.Map{
@@ -34,20 +32,25 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	requireAuth := middleware.RequireAuth(signer.Verifier())
 	requireActiveSession := middleware.RequireActiveSession(authSvc)
 
-	// Public key untuk service lain yang ingin memverifikasi access token sendiri.
 	app.Get("/.well-known/jwks.json", authHandler.JWKS)
 
-	// Fiber menjalankan handler sesuai urutan argumen: middleware harus di depan handler.
+	registerRule := ratelimit.RuleFromWindow(5, 10*time.Minute)
+	loginIPRule := ratelimit.RuleFromWindow(10, time.Minute)
+	loginFailRule := ratelimit.RuleFromWindow(5, 15*time.Minute) // pagar brute-force per email
+	refreshRule := ratelimit.RuleFromWindow(15, time.Minute)
+	logoutRule := ratelimit.RuleFromWindow(10, time.Minute)
+	logoutAllRule := ratelimit.RuleFromWindow(5, time.Minute)
+
 	auth := api.Group("/auth")
-	auth.Post("/register", middleware.LimitByIP("register", 10, 10*time.Minute, rlStore), authHandler.Register)
+	auth.Post("/register", middleware.LimitByIP(limiter, "register", registerRule), authHandler.Register)
 	auth.Post("/login",
-		middleware.LimitByIP("login", 30, time.Minute, rlStore),
-		middleware.LimitFailedLoginByEmail("login", 5, 15*time.Minute, rlStore),
+		middleware.LimitByIP(limiter, "login", loginIPRule),
+		middleware.LimitFailedLoginByEmail(limiter, "login", loginFailRule),
 		authHandler.Login,
 	)
-	auth.Post("/refresh", middleware.LimitByIP("refresh", 60, time.Minute, rlStore), authHandler.Refresh)
-	auth.Post("/logout", requireAuth, authHandler.Logout)
-	auth.Post("/logout-all", requireAuth, requireActiveSession, authHandler.LogoutAll)
+	auth.Post("/refresh", middleware.LimitByIP(limiter, "refresh", refreshRule), authHandler.Refresh)
+	auth.Post("/logout", requireAuth, middleware.LimitByUser(limiter, "logout", logoutRule), authHandler.Logout)
+	auth.Post("/logout-all", requireAuth, middleware.LimitByUser(limiter, "logout-all", logoutAllRule), requireActiveSession, authHandler.LogoutAll)
 	api.Get("/me", requireAuth, authHandler.Me)
 
 	// Device + notifikasi FCM (butuh login)

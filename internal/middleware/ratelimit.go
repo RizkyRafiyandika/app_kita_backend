@@ -1,58 +1,90 @@
 package middleware
 
 import (
+	"app-kita/internal/ratelimit"
 	"app-kita/internal/service"
 	"encoding/json"
+	"log"
+	"strconv"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 )
 
-// Penghitung limiter disimpan di tempat yang ditentukan `store`. Kalau nil, limiter memakai
-// penyimpanan memori bawaannya: cukup untuk satu instance, tapi tidak dibagi antar-instance dan
-// hilang saat restart. Suntikkan storage bersama (Redis -- lihat config.LoadRateLimitStorage)
-// untuk deploy multi-instance.
-//
-// `scope` memberi awalan unik pada kunci penghitung. Dengan storage memori lama, tiap
-// limiter.New() punya penyimpanan terpisah sehingga mustahil tabrakan; begitu banyak limiter
-// berbagi SATU Redis, dua endpoint yang sama-sama membatasi per IP (mis. /register dan /login)
-// akan berbagi penghitung kalau kuncinya sama persis. `scope` mencegah itu.
-//
-// Di balik reverse proxy, c.IP() adalah IP proxy. Set fiber.Config.TrustProxy + ProxyHeader
-// saat deploy supaya limit per IP tidak berlaku untuk semua user sekaligus.
-
-// LimitByIP membatasi jumlah request per IP dalam satu jendela waktu.
-func LimitByIP(scope string, max int, window time.Duration, store fiber.Storage) fiber.Handler {
-	return limiter.New(limiter.Config{
-		Max:          max,
-		Expiration:   window,
-		Storage:      store, // nil -> limiter pakai storage memori bawaan
-		KeyGenerator: func(c fiber.Ctx) string { return scope + ":ip:" + c.IP() },
-		LimitReached: tooManyRequests,
-	})
+func LimitByIP(limiter ratelimit.Limiter, scope string, rule ratelimit.Rule) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		key := scope + ":ip:" + c.IP()
+		d, err := limiter.Allow(c.Context(), key, rule)
+		if err != nil {
+			log.Printf("ratelimit: %s: Redis error, fail-open: %v", scope, err)
+			return c.Next()
+		}
+		if !d.Allowed {
+			return tooManyRequests(c, d.RetryAfter)
+		}
+		return c.Next()
+	}
 }
 
-// LimitFailedLoginByEmail hanya menghitung percobaan gagal per email. Melindungi satu akun dari
-// tebak password yang tersebar ke banyak IP. Login sukses tidak mengurangi jatah.
-func LimitFailedLoginByEmail(scope string, max int, window time.Duration, store fiber.Storage) fiber.Handler {
-	return limiter.New(limiter.Config{
-		Max:                    max,
-		Expiration:             window,
-		Storage:                store, // nil -> limiter pakai storage memori bawaan
-		SkipSuccessfulRequests: true,
-		KeyGenerator: func(c fiber.Ctx) string {
-			var body struct {
-				Email string `json:"email"`
-			}
-			_ = json.Unmarshal(c.Body(), &body)
-			return scope + ":email:" + service.NormalizeEmail(body.Email)
-		},
-		LimitReached: tooManyRequests,
-	})
+func LimitByUser(limiter ratelimit.Limiter, scope string, rule ratelimit.Rule) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		userID := CurrentUser(c).UserID
+		if userID == "" {
+			log.Printf("ratelimit: %s: user id kosong (RequireAuth belum dipasang?), fail-open", scope)
+			return c.Next()
+		}
+		key := scope + ":user:" + userID
+		d, err := limiter.Allow(c.Context(), key, rule)
+		if err != nil {
+			log.Printf("ratelimit: %s: Redis error, fail-open: %v", scope, err)
+			return c.Next()
+		}
+		if !d.Allowed {
+			return tooManyRequests(c, d.RetryAfter)
+		}
+		return c.Next()
+	}
 }
 
-func tooManyRequests(c fiber.Ctx) error {
+func LimitFailedLoginByEmail(limiter ratelimit.Limiter, scope string, rule ratelimit.Rule) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		var body struct {
+			Email string `json:"email"`
+		}
+		_ = json.Unmarshal(c.Body(), &body)
+		key := scope + ":email:" + service.NormalizeEmail(body.Email)
+
+		d, err := limiter.Allow(c.Context(), key, rule)
+		if err != nil {
+			log.Printf("ratelimit: %s: Redis error, fail-open: %v", scope, err)
+			return c.Next()
+		}
+		if !d.Allowed {
+			return tooManyRequests(c, d.RetryAfter)
+		}
+
+		if err := c.Next(); err != nil {
+			return err
+		}
+
+		// Login sukses: kembalikan token yang tadi diambil supaya tidak mengurangi jatah.
+		if c.Response().StatusCode() < 400 {
+			limiter.Refund(c.Context(), key, rule)
+		}
+		return nil
+	}
+}
+
+// tooManyRequests membalas 429 dengan header Retry-After (RFC 6585) kalau retryAfter diketahui.
+func tooManyRequests(c fiber.Ctx, retryAfter time.Duration) error {
+	if retryAfter > 0 {
+		// Retry-After dalam detik, dibulatkan ke atas supaya klien tidak mencoba terlalu dini.
+		secs := int(retryAfter.Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		c.Set(fiber.HeaderRetryAfter, strconv.Itoa(secs))
+	}
 	return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 		"status":  "error",
 		"code":    "rate_limited",

@@ -1,27 +1,21 @@
 package config
 
 import (
+	"app-kita/internal/ratelimit"
+	"context"
 	"log"
 	"strconv"
 
-	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/storage/redis/v3"
+	"github.com/redis/go-redis/v9"
 )
 
-// LoadRateLimitStorage memilih tempat penyimpanan penghitung rate limit.
-//
-// Default limiter Fiber menyimpan penghitung di memori proses: cukup untuk satu instance, tapi
-// bocor saat API jalan lebih dari satu instance (tiap instance punya hitungan sendiri, jadi
-// batas efektif terkali jumlah instance) dan hilang tiap restart. Dengan menaruhnya di Redis,
-// semua instance berbagi satu sumber kebenaran dan hitungan bertahan melewati restart.
-//
-// Mengembalikan nil kalau REDIS_ADDR/REDIS_HOST tidak diset -- caller (routes) menafsirkan nil
-// sebagai "pakai storage memori bawaan limiter", supaya dev lokal tidak wajib menyalakan Redis.
-func LoadRateLimitStorage() fiber.Storage {
+func LoadRateLimiter(ctx context.Context) ratelimit.Limiter {
 	host := getEnv("REDIS_HOST", "")
 	if host == "" {
-		log.Println("rate limit: REDIS_HOST kosong, pakai storage memori (cukup untuk 1 instance)")
-		return nil
+		log.Println("rate limit: REDIS_HOST kosong, pakai token bucket memori (cukup untuk 1 instance)")
+		mem := ratelimit.NewMemory()
+		mem.StartGC(ctx, 0, 0) // 0,0 -> default: pangkas tiap 10 menit, buang entri menganggur >30 menit
+		return mem
 	}
 
 	port, err := strconv.Atoi(getEnv("REDIS_PORT", "6379"))
@@ -33,17 +27,17 @@ func LoadRateLimitStorage() fiber.Storage {
 		log.Fatalf("rate limit: REDIS_DB bukan angka: %v", err)
 	}
 
-	// Reset: false -- jangan hapus isi Redis saat start; penghitung yang masih hidup harus tetap
-	// berlaku walau instance API baru saja naik.
-	store := redis.New(redis.Config{
-		Host:     host,
-		Port:     port,
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     host + ":" + strconv.Itoa(port),
 		Username: getEnv("REDIS_USERNAME", ""),
 		Password: getEnv("REDIS_PASSWORD", ""),
-		Database: db,
-		Reset:    false,
+		DB:       db,
 	})
 
-	log.Printf("rate limit: pakai Redis di %s:%d (db %d)", host, port, db)
-	return store
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Fatalf("rate limit: gagal konek Redis di %s:%d: %v", host, port, err)
+	}
+
+	log.Printf("rate limit: pakai token bucket Redis di %s:%d (db %d)", host, port, db)
+	return ratelimit.NewRedis(rdb)
 }
