@@ -19,6 +19,7 @@ internal/
   authn/            kontrak identitas + JWT (Signer, Verifier, JWKS)
   middleware/       auth (Bearer token) + rate limit
   notifier/         FCM di balik interface Notifier
+  scheduler/        sweeper (deteksi dosis overdue) + worker outbox FCM, goroutine di proses API
   routes/           registrasi endpoint + dependency injection
 docs/               dokumentasi teknis (auth.md, code-guide.md)
 postman/            koleksi Postman untuk uji manual
@@ -79,6 +80,20 @@ semua instance API harus memakai key yang sama.
 | GET    | `/api/v1/me`            | Bearer | profil user |
 | POST   | `/api/v1/devices`       | Bearer + sesi | daftar / refresh token FCM device milik sesi |
 | POST   | `/api/v1/devices/:id/notifications` | Bearer + sesi | kirim notifikasi uji ke device sendiri |
+| POST   | `/api/v1/links/invite` | Bearer + sesi | Patient: buat kode undangan (15 menit, sekali pakai) |
+| POST   | `/api/v1/links/claim` | Bearer + sesi | Observer: tukar kode → status `claimed` (menunggu approve) |
+| POST   | `/api/v1/links/approve` | Bearer + sesi | Patient: `claimed` → `active` (tanpa auto-approve) |
+| POST   | `/api/v1/links/reject` | Bearer + sesi | Patient: tolak relasi `claimed` |
+| POST   | `/api/v1/links/revoke` | Bearer + sesi | Patient: cabut relasi `active` (berlaku seketika) |
+| GET    | `/api/v1/links/observers` | Bearer + sesi | "Siapa yang memantau saya" |
+| POST   | `/api/v1/links/upgrade` | Bearer + sesi | Patient: naikkan relasi `active` → Penanggung Jawab (`MANAGE_LIMITED`) |
+| GET    | `/api/v1/observed/:patient_id/today` | Bearer | Observer: status harian patient (ReBAC dicek tiap request) |
+| POST   | `/api/v1/canary` | Bearer | ingest laporan alarm kenari (keandalan per merek) |
+| GET    | `/api/v1/admin/reliability` | X-Admin-Key | agregat keandalan kenari per merek HP (±2 menit) |
+| POST   | `/api/v1/manage-pin` | Bearer + sesi | Patient: aktifkan/ganti PIN step-up Penanggung Jawab |
+| POST   | `/api/v1/proposals` | Bearer + sesi | Penanggung Jawab: ajukan perubahan jadwal/dosis/stok + PIN |
+| GET    | `/api/v1/proposals/pending` | Bearer + sesi | Patient: daftar usulan menunggu konfirmasi |
+| PATCH  | `/api/v1/proposals/:id` | Bearer + sesi | Patient: `applied`/`rejected` (expired 48 jam, tak pernah auto-apply) |
 | POST   | `/api/send-notification` | Bearer + sesi | kirim ke token FCM mentah (uji coba, hapus sebelum production) |
 
 "Bearer + sesi" = selain JWT sah, sesinya dicek ke DB supaya logout berlaku seketika di route
@@ -123,18 +138,31 @@ pernah dari body request.
 
 ## Rate limit
 
-Endpoint auth dibatasi untuk meredam brute force / credential stuffing:
+Endpoint auth dibatasi untuk meredam brute force / credential stuffing memakai **token bucket**
+gaya burst: tiap kunci punya "ember" berkapasitas tertentu (burst) yang diisi ulang dengan laju
+tetap. Beberapa request beruntun diizinkan (menyerap double-tap / retry wajar), lalu terkunci ke
+laju rata-rata; request yang melewati batas dibalas `429` dengan `code=rate_limited` dan header
+`Retry-After`.
 
-| Endpoint              | Batas                         | Kunci     |
-|-----------------------|-------------------------------|-----------|
-| `POST /auth/register` | 10 / 10 menit                 | per IP    |
-| `POST /auth/login`    | 30 / menit                    | per IP    |
-| `POST /auth/login`    | 5 percobaan **gagal** / 15 menit | per email |
-| `POST /auth/refresh`  | 60 / menit                    | per IP    |
+Nilai batas per endpoint bisa berubah dan **tidak dicantumkan di sini**; sumber kebenarannya ada
+di `internal/routes/routes.go`, didefinisikan lewat variabel rule bernama:
 
-Dua dimensi (IP + email) saling menutup: per-IP meredam satu mesin yang membanjiri, per-email
-meredam tebak password satu akun yang disebar ke banyak IP. Login **sukses** tidak mengurangi
-jatah per-email. Request yang melewati batas dibalas `429` dengan `code=rate_limited`.
+| Endpoint                  | Variabel rule   | Kunci    |
+|---------------------------|-----------------|----------|
+| `POST /auth/register`     | `registerRule`  | per IP   |
+| `POST /auth/login`        | `loginIPRule`   | per IP   |
+| `POST /auth/login` (gagal)| `loginFailRule` | per email|
+| `POST /auth/refresh`      | `refreshRule`   | per IP   |
+| `POST /auth/logout`       | `logoutRule`    | per user |
+| `POST /auth/logout-all`   | `logoutAllRule` | per user |
+
+Tiap rule dibentuk dengan `ratelimit.RuleFromWindow(max, window)` → kapasitas `max`, refill
+`max/window`. Dua dimensi (IP + email) saling menutup: per-IP meredam satu mesin yang membanjiri,
+per-email meredam tebak password satu akun yang disebar ke banyak IP. Login **sukses** tidak
+mengurangi jatah per-email.
+
+> Catatan: `loginFailRule` adalah pagar brute-force per email. Untuk pagar atas jumlah total
+> jangka panjang bisa ditumpuk limiter kedua berbasis window — belum dipasang saat ini.
 
 **Penyimpanan penghitung.** Default di memori proses: cukup untuk **satu** instance, tapi hilang
 saat restart dan tidak dibagi antar-instance (batas efektif terkali jumlah instance). Untuk deploy

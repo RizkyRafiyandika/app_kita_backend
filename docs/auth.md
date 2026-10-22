@@ -14,6 +14,10 @@ adalah kontrak API, panduan untuk service lain, dan panduan klien Android.
 - Setiap sesi terikat ke satu `device_id`.
 - Route yang mengubah data sensitif menambah **cek sesi ke DB**, supaya logout berlaku seketika
   di route itu.
+- **Satu perangkat aktif per akun** (PRD §12.4): login di HP kedua berhasil, tapi HP itu baru aktif
+  setelah pengguna memilih "Pindahkan pengingat ke HP ini".
+- **Hapus akun** (PRD §12.6): konfirmasi password, semua sesi dan relasi dicabut, data dihapus
+  permanen setelah 30 hari.
 
 ---
 
@@ -27,6 +31,7 @@ adalah kontrak API, panduan untuk service lain, dan panduan klien Android.
 6. [Kesalahan umum](#6-kesalahan-umum)
 7. [Riwayat keputusan](#7-riwayat-keputusan)
 8. [Belum dikerjakan](#8-belum-dikerjakan)
+9. [Kesesuaian dengan PRD v2](#9-kesesuaian-dengan-prd-v2)
 
 ---
 
@@ -210,10 +215,19 @@ JWT tidak bisa ditarik kembali. Karena itu pencabutan sesi bekerja dalam tiga la
 | 2. Route sensitif | `RequireActiveSession` mengecek sesi ke DB (1 lookup primary key) | **seketika** |
 | 3. Route biasa | hanya tanda tangan JWT | **≤ 15 menit** (sampai `exp`) |
 
-Route sensitif saat ini: `POST /devices`, `POST /devices/:id/notifications`,
-`POST /api/send-notification`, `POST /auth/logout-all`. Aturan praktisnya: **route yang
-mengubah data penting atau memicu efek ke luar** (push notifikasi, mengubah izin keluarga, ganti
-password) memakai lapis 2; route yang hanya membaca memakai lapis 3.
+Route sensitif saat ini: `POST /auth/logout-all`, `DELETE /me`, `POST /devices`,
+`POST /devices/activate`, `POST /sync`, semua route `/links/*`, `POST /manage-pin`, dan semua
+route `/proposals*`. Route yang hanya memakai lapis 3: `POST /auth/logout`, `GET /me`, semua
+route `/observed*`, dan `POST /canary`. Daftar lengkap ada di
+[README.md](README.md#peta-endpoint).
+
+Aturan praktisnya: **route yang mengubah data penting atau memicu efek ke luar** (push
+notifikasi, mengubah izin keluarga, ganti password) memakai lapis 2; route yang hanya membaca
+memakai lapis 3.
+
+`GET /observed/...` sengaja hanya lapis 3, tapi revoke **Observer** tetap berlaku seketika.
+Penyebabnya bukan sesi, melainkan otorisasi: setiap request mengecek `family_links` di DB
+([family-link.md §1.3](family-link.md#13-kenapa-revoke-harus-seketika)).
 
 Contoh kenapa ini penting: tanpa lapis 2, HP yang sudah logout masih bisa memanggil
 `POST /devices` dengan access token lama, mendaftarkan ulang token FCM-nya, lalu menerima alert
@@ -230,10 +244,53 @@ A1 expire ───► kirim R1 ─► A2 + R2               (R1 used; A1 tetap 
                 │
                 ├─ request pakai A2 ...
                 ⋮
-LOGOUT / REUSE / device lain / 30 hari tidak dipakai
+LOGOUT / REUSE / device lain / 30 hari tidak dipakai / dipindahkan ke HP lain / hapus akun
         ─► sesi dicabut: refresh mati seketika, route sensitif menolak seketika,
            access token yang tersisa habis dalam ≤ 15 menit
 ```
+
+### 1.11 Satu perangkat aktif per akun
+
+Dua HP yang sama-sama memegang jadwal Ibu dan sama-sama berbunyi bukan bug sinkronisasi, tapi
+risiko obat terminum dua kali (PRD §12.4). Karena itu setiap akun hanya punya **satu device
+aktif**:
+
+| Keadaan | Device aktif | Device lain |
+|---|---|---|
+| Menerima push FCM | ✅ | ❌ |
+| Boleh `POST /sync` | ✅ | ❌ `409 device_inactive` |
+| Dipantau CONTACT_LOST | ✅ | ❌ |
+| Boleh login, baca data, layar Observer | ✅ | ✅ |
+
+```
+Login di HP A (belum ada device aktif)  → HP A aktif, device_active: true
+Login di HP B                           → sesi B sah, tapi device_active: false
+  └─ App B bertanya "Pindahkan pengingat ke HP ini?"
+       ├─ Ya    → POST /devices/activate
+       │           HP A: is_active=false, fcm_token dilepas, sesinya dicabut (replaced)
+       │           HP B: is_active=true
+       └─ Tidak → HP B tetap login sebagai device nonaktif
+```
+
+Status aktif hanya diubah oleh login (device pertama), `POST /devices/activate`, logout, dan hapus
+akun. `POST /devices` tidak pernah mengaktifkan device.
+
+### 1.12 Hapus akun
+
+`DELETE /me` dengan konfirmasi password, dalam satu transaksi:
+
+1. `users.deleted_at = now`. Login dengan email itu langsung ditolak (`invalid_credentials`).
+2. Semua sesi dicabut (`account_deleted`), semua device dilepas, notifikasi yang belum terkirim ke
+   akun itu dibuang.
+3. Semua relasi `pending`/`claimed`/`active` (sebagai Patient maupun Observer) jadi `revoked`,
+   proposal pending-nya batal, dan diaudit.
+4. Kalau akun ini **Observer**, Patient-nya diberi tahu ("Budi tidak lagi memantau kamu karena
+   akunnya dihapus"). Kalau akun ini **Patient**, Observer-nya tidak diberi tahu, sama dengan
+   revoke biasa.
+
+Setelah 30 hari, Janitor menghapus permanen user itu beserta semua datanya (`ON DELETE CASCADE`).
+Selama 30 hari itu email tetap terpakai, sehingga support masih bisa memulihkan akun secara
+manual.
 
 ---
 
@@ -252,8 +309,13 @@ LOGOUT / REUSE / device lain / 30 hari tidak dipakai
 | [internal/repository/auth_repository.go](../internal/repository/auth_repository.go) | query DB, transaksi, `FOR UPDATE` |
 | [internal/service/auth_service.go](../internal/service/auth_service.go) | logika: validasi, bcrypt, rotasi, deteksi reuse, `CheckSession` |
 | [internal/middleware/auth.go](../internal/middleware/auth.go) | `RequireAuth` (JWT) dan `RequireActiveSession` (cek DB) |
+| [internal/middleware/device.go](../internal/middleware/device.go) | `RequireDeviceID`: header `X-Device-ID` wajib UUID di semua `/api/v1` |
+| [internal/ratelimit/](../internal/ratelimit/) | token bucket, backend memori atau Redis ([config/ratelimit.go](../internal/config/ratelimit.go)) |
+| [migrations/00001_baseline_auth_schema.sql](../migrations/00001_baseline_auth_schema.sql) | skema `users`, `devices`, `sessions`, `refresh_tokens` |
 | [internal/middleware/ratelimit.go](../internal/middleware/ratelimit.go) | limit per IP dan login gagal per email |
-| [internal/handler/auth_handler.go](../internal/handler/auth_handler.go) | HTTP, pemetaan error ke `code`, endpoint JWKS |
+| [internal/handler/auth_handler.go](../internal/handler/auth_handler.go) | HTTP, pemetaan error ke `code`, endpoint JWKS, `ActivateDevice` |
+| [internal/service/account_service.go](../internal/service/account_service.go), [internal/repository/account_repository.go](../internal/repository/account_repository.go), [internal/handler/account_handler.go](../internal/handler/account_handler.go) | hapus akun + purge 30 hari |
+| [internal/scheduler/janitor.go](../internal/scheduler/janitor.go) | menjalankan purge akun berkala |
 | [internal/routes/routes.go](../internal/routes/routes.go) | pemasangan route dan middleware |
 
 `internal/authn` adalah **seam**: handler dan middleware hanya mengenal `Principal` dan
@@ -262,7 +324,7 @@ LOGOUT / REUSE / device lain / 30 hari tidak dipakai
 ### 2.2 Skema database
 
 ```
-users           id, email UNIQUE, password_hash, display_name, created_at
+users           id, email UNIQUE, password_hash, display_name, created_at, deleted_at
 devices         id, user_id → users (CASCADE), fcm_token, is_active, last_seen_at, ...
 sessions        id, user_id → users, device_id → devices,
                 created_at, last_used_at, revoked_at, revoke_reason
@@ -281,18 +343,25 @@ Access token **tidak disimpan sama sekali**. Ia membawa `sid` yang menunjuk bari
 `last_used_at` diperbarui setiap refresh (±15 menit sekali selama app dipakai), bukan setiap
 request, karena request biasa tidak menyentuh DB.
 
-Migrasi dari versi opaque: [db.go](../internal/config/db.go) membuang kolom lama
-`access_token_hash` dan `access_expires_at` saat start, karena `AutoMigrate` tidak pernah
-menghapus kolom.
+Skema dibuat oleh migrasi goose
+[00001_baseline_auth_schema.sql](../migrations/00001_baseline_auth_schema.sql), bukan
+`AutoMigrate`. Kolom `users` dari fitur lain ditambahkan di migrasi masing-masing:
+`horizon_until` dan `last_sync_at` ([sync.md](sync.md)), `manage_pin_hash` dan
+`manage_pin_set_at` ([manage.md](manage.md)), dan `deleted_at`
+([00017](../migrations/00017_add_users_deleted_at.sql)). Kelimanya tidak pernah ikut di respons
+JSON.
 
 ### 2.3 Alur kode
 
 **Register / Login** → `openSession` (satu transaksi):
 
-1. `AttachDevice`: upsert device, set `user_id`. Baris device terkunci selama transaksi.
-2. `RevokeDeviceSessions`: cabut sesi lama di HP itu (`replaced`).
-3. Buat baris `sessions` dan `refresh_tokens` (hash).
-4. `Signer.Issue`: terbitkan JWT berisi `sub`, `sid`, `did`.
+1. `OtherActiveDevices`: kalau akun ini sudah aktif di HP lain, device ini masuk sebagai
+   **nonaktif** (§1.11).
+2. `AttachDevice`: upsert device, set `user_id` dan `is_active`. Baris device terkunci selama
+   transaksi.
+3. `RevokeDeviceSessions`: cabut sesi lama di HP itu (`replaced`).
+4. Buat baris `sessions` dan `refresh_tokens` (hash).
+5. `Signer.Issue`: terbitkan JWT berisi `sub`, `sid`, `did`.
 
 **Request biasa** → `RequireAuth` → `JWTVerifier.Verify`, **tanpa DB**:
 
@@ -395,7 +464,11 @@ make test
   RFC 8037.
 - **`internal/service`**: validasi, hash, penggantian sesi per HP, rotasi, reuse, device lain,
   masa berlaku bergeser, logout (termasuk test yang mendokumentasikan bahwa JWT tetap lolos
-  verifikasi tanda tangan setelah logout), logout-all, `CheckSession`.
+  verifikasi tanda tangan setelah logout), logout-all, `CheckSession`, satu perangkat aktif
+  (`TestLogin_OtherDeviceKeepsBothSessions`, `TestActivateDevice_MovesActiveDevice`), dan hapus akun
+  + purge 30 hari ke Postgres (`account_service_db_test.go`).
+- **`internal/routes`**: urutan middleware Fiber (admin tanpa `X-Device-ID`, endpoint uji mati
+  secara default).
 - **`internal/middleware`**: kode error `RequireAuth` dan `RequireActiveSession`, termasuk
   salah susun route.
 
@@ -412,19 +485,20 @@ simulasi service lain.
 | Method | Path | Auth | Catatan |
 |---|---|---|---|
 | GET | `/.well-known/jwks.json` | – | public key untuk service lain |
-| POST | `/api/v1/auth/register` | – | limit 10 / 10 menit per IP |
-| POST | `/api/v1/auth/login` | – | limit 30 / menit per IP, 5 gagal / 15 menit per email |
-| POST | `/api/v1/auth/refresh` | – | refresh token adalah kredensialnya |
-| POST | `/api/v1/auth/logout` | Bearer | |
-| POST | `/api/v1/auth/logout-all` | Bearer + sesi aktif | |
+| POST | `/api/v1/auth/register` | – | rate limit per IP (`registerRule`) |
+| POST | `/api/v1/auth/login` | – | rate limit per IP (`loginIPRule`) + per email untuk login gagal (`loginFailRule`) |
+| POST | `/api/v1/auth/refresh` | – | refresh token adalah kredensialnya; rate limit per IP (`refreshRule`) |
+| POST | `/api/v1/auth/logout` | Bearer | rate limit per user (`logoutRule`) |
+| POST | `/api/v1/auth/logout-all` | Bearer + sesi aktif | rate limit per user (`logoutAllRule`) |
 | GET | `/api/v1/me` | Bearer | |
-| POST | `/api/v1/devices` | Bearer + sesi aktif | |
-| POST | `/api/v1/devices/:id/notifications` | Bearer + sesi aktif | |
+| DELETE | `/api/v1/me` | Bearer + sesi aktif | hapus akun, body `{ "password": "..." }`; rate limit per user 5 / 15 menit |
+| POST | `/api/v1/devices` | Bearer + sesi aktif | lihat [notification.md](notification.md#3-device-dan-token-fcm) |
+| POST | `/api/v1/devices/activate` | Bearer + sesi aktif | pindahkan pengingat ke HP ini (§1.11) |
 
 "Sesi aktif" = lapis 2 di §1.9.
 
-**Semua endpoint di bawah `/api/v1` wajib membawa header `X-Device-ID: <uuid>`.** Yang di luar
-`/api/v1` (`/health`, `/.well-known/jwks.json`) tidak.
+**Semua endpoint di bawah `/api/v1` wajib membawa header `X-Device-ID: <uuid>`**, kecuali
+`/api/v1/admin/*`. Yang di luar `/api/v1` (`/health`, `/healthz`, `/.well-known/jwks.json`) tidak.
 
 ### 3.2 Register / Login
 
@@ -459,12 +533,15 @@ Login sama, tanpa `display_name`. Register membalas `201`, login `200`:
       "email": "budi@example.com",
       "display_name": "Budi",
       "created_at": "2026-09-28T10:00:00Z"
-    }
+    },
+    "device_active": true
   }
 }
 ```
 
 `expires_in` adalah sisa detik yang sebenarnya, jadi bisa 899 atau 900.
+
+`device_active: false` berarti akun ini sudah aktif di HP lain (§1.11). Login tetap berhasil.
 
 Aturan input: email valid (disimpan lowercase), password 8 karakter sampai 72 byte,
 header `X-Device-ID` berisi UUID, `display_name` maksimal 100 karakter.
@@ -494,7 +571,9 @@ Semua error berbentuk `{"status": "error", "code": "...", "message": "..."}`.
 | 401 | `token_expired` | access token habis | **refresh**, lalu ulangi request |
 | 401 | `token_invalid` | token palsu, sesi dicabut, token milik device lain, atau refresh gagal | hapus token, ke layar login |
 | 401 | `token_reused` | refresh token dipakai dua kali | hapus token, ke layar login, beri tahu user |
-| 409 | `email_taken` | email sudah terdaftar | tawarkan login |
+| 403 | `password_wrong` | password salah saat hapus akun | tampilkan `message`; **bukan** alasan logout |
+| 409 | `email_taken` | email sudah terdaftar (termasuk akun yang dihapus < 30 hari lalu) | tawarkan login |
+| 409 | `device_inactive` | (`/sync`) akun ini aktif di HP lain | tawarkan "Pindahkan pengingat ke HP ini" |
 | 429 | `rate_limited` | terlalu banyak percobaan | tunggu, jangan retry otomatis |
 | 500 | `internal_error` | kesalahan server | coba lagi nanti |
 
@@ -543,10 +622,18 @@ tambahkan endpoint introspeksi internal (RFC 7662) (lihat §8).
    login.
 4. **Authenticator** menangani 401 `token_expired`: refresh **single-flight**, lalu retry sekali.
 5. **`/auth/refresh`** dipanggil lewat `OkHttpClient` terpisah tanpa Authenticator.
-6. Setelah login, panggil `POST /devices` dengan token FCM, dan ulangi setiap `onNewToken`.
-7. Refresh gagal (`token_invalid` / `token_reused`) → hapus token, arahkan ke layar login.
-8. **Jangan decode JWT di klien.** Waktu kedaluwarsa dibaca dari `expires_in`. Klien yang tidak
-   bergantung pada isi token tidak perlu diubah kalau format token berubah.
+6. Setelah login, panggil `POST /devices` dengan token FCM dan `capabilities`, dan ulangi setiap
+   `onNewToken`.
+7. **`device_active: false` saat login** → tanya "Pengingat obat aktif di HP lain. Pindahkan ke HP
+   ini?". Ya → `POST /devices/activate`. Tidak → app berjalan tanpa sync dan tanpa push sampai
+   pengguna berubah pikiran. Jangan menjadwalkan alarm dari data yang tidak bisa disync.
+8. Refresh gagal (`token_invalid` / `token_reused`) → hapus token, arahkan ke layar login. Ini
+   juga yang dialami HP lama setelah pengguna memindahkan pengingat ke HP baru; tampilkan "Akun
+   ini dipindahkan ke HP lain" kalau app tahu sebelumnya ia device aktif.
+9. Hapus akun: minta password, `DELETE /me`, lalu hapus semua token dan data lokal yang terkait
+   akun (riwayat di Room tetap milik pengguna, tawarkan export dulu).
+10. **Jangan decode JWT di klien.** Waktu kedaluwarsa dibaca dari `expires_in`. Klien yang tidak
+    bergantung pada isi token tidak perlu diubah kalau format token berubah.
 
 **Kenapa single-flight wajib** (dan makin penting dengan TTL 15 menit): kalau beberapa request
 paralel sama-sama mendapat `token_expired` lalu masing-masing me-refresh dengan token yang sama,
@@ -636,8 +723,28 @@ cek sesi di route sensitif.
 | Grace window untuk retry refresh | jaringan putus setelah rotasi → user dipaksa login ulang |
 | Connection pool DB | `SetMaxOpenConns` / `SetMaxIdleConns` belum diatur |
 | Batasi bcrypt bersamaan | cegah DoS CPU lewat login massal |
-| `TrustProxy` + storage limiter bersama | wajib saat di balik proxy atau multi-instance |
-| Satu perangkat aktif per Patient | alur "pindahkan ke HP ini" (PRD §12.4) |
-| Ganti password / hapus akun | wajib mencabut semua sesi |
-| Hapus `/api/send-notification` | endpoint uji coba |
-| Migrasi `goose` | ganti `AutoMigrate` sebelum production |
+| `TrustProxy` | storage limiter bersama sudah ada (Redis lewat `REDIS_HOST`). Yang tersisa: di balik reverse proxy, `c.IP()` membaca IP proxy, jadi semua klien berbagi satu jatah per IP |
+| Ganti password | wajib mencabut semua sesi lain |
+| Alasan pencabutan untuk klien | HP lama yang dipindahkan hanya menerima `token_invalid`; klien belum bisa membedakannya dari logout biasa |
+
+---
+
+## 9. Kesesuaian dengan PRD v2
+
+| Aturan PRD | Status | Catatan |
+|---|---|---|
+| Access token JWT EdDSA 15 menit, refresh token opak 30 hari bergeser (§13.3) | ✅ | |
+| Refresh token 32 byte `crypto/rand`, disimpan SHA-256, sekali pakai, reuse mencabut sesi (§13.3) | ✅ | |
+| JWT hanya berisi id: `sub`, `sid`, `did` (§5.2) | ✅ | |
+| Public key di `/.well-known/jwks.json` (§13.3) | ✅ | |
+| bcrypt untuk password (§13.3) | ✅ | cost 12 |
+| Satu sesi aktif per device, login ulang mencabut sesi lama (§5.2) | ✅ | `idx_session_active_device` |
+| Pencabutan tiga lapis (§13.3) | ✅ | |
+| `users`/`sessions`/`refresh_tokens` memakai UUIDv7 dari server (§6.3) | ✅ | |
+| Config fail-fast tanpa DSN di kode (§13.2) | ✅ | `DB_*`, key JWT, dan Firebase wajib ada |
+| Satu perangkat aktif per Patient, alur "pindahkan ke HP ini" (§12.4, §14.6) | ✅ | §1.11 |
+| Hapus akun: `deleted_at`, cabut sesi, link jadi `revoked`, hapus permanen 30 hari (§12.6) | ✅ | §1.12 |
+| Observer menghapus akun → Patient diberi tahu (§12.6) | ✅ | |
+| Reset password lewat email | — | Di luar scope (§22) |
+
+Ringkasan untuk semua fitur ada di [prd-v2-audit.md](prd-v2-audit.md).
