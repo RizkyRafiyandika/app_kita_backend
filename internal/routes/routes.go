@@ -15,12 +15,27 @@ import (
 	"gorm.io/gorm"
 )
 
+// SetupRoutes memasang semua route.
+//
+// JEBAKAN FIBER: Group(prefix, middleware...) mendaftarkan middleware sebagai USE pada prefix itu,
+// dan USE hanya berlaku untuk route yang terdaftar SESUDAHNYA. Karena itu:
+//   - route admin didaftarkan SEBELUM grup /api/v1 supaya tidak ikut diwajibkan X-Device-ID;
+//   - jangan pernah membuat api.Group("", requireAuth, ...) -- itu memasang requireAuth ke semua
+//     route /api/v1 yang ditambahkan sesudahnya. Pasang middleware per route atau per prefix.
 func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg config.JWTConfig, limiter ratelimit.Limiter) {
 	health := func(c fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok", "message": "App-Kita Backend is running"})
 	}
 	app.Get("/health", health)
 	app.Get("/healthz", health) // nama di PRD Lampiran A #1
+
+	// Admin (§17, Lampiran A #10): dijaga X-Admin-Key, tanpa X-Device-ID karena pemanggilnya
+	// bukan instalasi aplikasi.
+	canaryHandler := handler.NewCanaryHandler(service.NewCanaryService(repository.NewCanaryRepository(db)))
+	adminHandler := handler.NewAdminHandler(service.NewMetricsService(repository.NewMetricsRepository(db)))
+	admin := app.Group("/api/v1/admin", middleware.RequireAdminKey())
+	admin.Get("/reliability", canaryHandler.Reliability)
+	admin.Get("/metrics", adminHandler.Metrics)
 
 	api := app.Group("/api/v1", middleware.RequireDeviceID())
 
@@ -96,6 +111,9 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	api.Get("/observed", requireAuth, linkHandler.ListObserved)
 	api.Get("/observed/:patient_id/today", requireAuth, linkHandler.ObservedToday)
 	api.Get("/observed/:patient_id/history", requireAuth, linkHandler.ObservedHistory)
+
+	// Alarm kenari (§8.6).
+	api.Post("/canary", requireAuth, canaryHandler.Ingest)
 
 	// Penanggung Jawab (§6.4, §14.11): PIN step-up + proposal.
 	api.Post("/manage-pin", requireAuth, requireActiveSession, manageHandler.SetPin)
