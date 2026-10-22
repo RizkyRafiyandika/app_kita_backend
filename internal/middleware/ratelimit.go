@@ -4,7 +4,7 @@ import (
 	"app-kita/internal/ratelimit"
 	"app-kita/internal/service"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -16,7 +16,7 @@ func LimitByIP(limiter ratelimit.Limiter, scope string, rule ratelimit.Rule) fib
 		key := scope + ":ip:" + c.IP()
 		d, err := limiter.Allow(c.Context(), key, rule)
 		if err != nil {
-			log.Printf("ratelimit: %s: Redis error, fail-open: %v", scope, err)
+			slog.Warn("ratelimit: storage error, fail-open", "scope", scope, "request_id", GetRequestID(c), "err", err)
 			return c.Next()
 		}
 		if !d.Allowed {
@@ -30,13 +30,13 @@ func LimitByUser(limiter ratelimit.Limiter, scope string, rule ratelimit.Rule) f
 	return func(c fiber.Ctx) error {
 		userID := CurrentUser(c).UserID
 		if userID == "" {
-			log.Printf("ratelimit: %s: user id kosong (RequireAuth belum dipasang?), fail-open", scope)
+			slog.Warn("ratelimit: user id kosong (RequireAuth belum dipasang?), fail-open", "scope", scope, "request_id", GetRequestID(c))
 			return c.Next()
 		}
 		key := scope + ":user:" + userID
 		d, err := limiter.Allow(c.Context(), key, rule)
 		if err != nil {
-			log.Printf("ratelimit: %s: Redis error, fail-open: %v", scope, err)
+			slog.Warn("ratelimit: storage error, fail-open", "scope", scope, "request_id", GetRequestID(c), "err", err)
 			return c.Next()
 		}
 		if !d.Allowed {
@@ -56,7 +56,7 @@ func LimitFailedLoginByEmail(limiter ratelimit.Limiter, scope string, rule ratel
 
 		d, err := limiter.Allow(c.Context(), key, rule)
 		if err != nil {
-			log.Printf("ratelimit: %s: Redis error, fail-open: %v", scope, err)
+			slog.Warn("ratelimit: storage error, fail-open", "scope", scope, "request_id", GetRequestID(c), "err", err)
 			return c.Next()
 		}
 		if !d.Allowed {

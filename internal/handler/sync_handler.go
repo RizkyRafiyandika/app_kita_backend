@@ -20,23 +20,17 @@ func NewSyncHandler(s service.SyncService) *SyncHandler {
 func (h *SyncHandler) Sync(c fiber.Ctx) error {
 	var req model.SyncRequest
 	if err := c.Bind().Body(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"status":  "error",
-			"message": "Payload body tidak valid",
-		})
+		return badBody(c)
 	}
 
 	p := middleware.CurrentUser(c)
 	resp, err := h.service.Sync(c.Context(), p.UserID, p.DeviceID, req)
 	if err != nil {
-		status := fiber.StatusInternalServerError
-		if errors.Is(err, service.ErrValidation) {
-			status = fiber.StatusBadRequest
+		switch {
+		case errors.Is(err, service.ErrValidation):
+			return jsonErr(c, fiber.StatusBadRequest, "validation_error", err.Error())
 		}
-		return c.Status(status).JSON(fiber.Map{
-			"status":  "error",
-			"message": err.Error(),
-		})
+		return internalError(c, "sync", err)
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{

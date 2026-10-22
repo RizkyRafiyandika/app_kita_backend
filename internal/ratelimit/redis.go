@@ -3,7 +3,7 @@ package ratelimit
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -140,6 +140,6 @@ func (r *redisLimiter) Refund(ctx context.Context, key string, rule Rule) {
 	).Err()
 	if err != nil {
 
-		log.Printf("ratelimit redis: refund %q gagal: %v", key, err)
+		slog.Warn("ratelimit redis: refund gagal", "key", key, "err", err)
 	}
 }

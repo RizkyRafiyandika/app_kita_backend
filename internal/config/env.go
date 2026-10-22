@@ -41,3 +41,9 @@ func findInModule(path string) (string, error) {
 		dir = parent
 	}
 }
+
+// DebugEndpointsEnabled: endpoint uji coba (kirim FCM ke token mentah) hanya terpasang kalau
+// ENABLE_DEBUG_ENDPOINTS=true. Default mati, supaya lupa konfigurasi tidak membukanya di server.
+func DebugEndpointsEnabled() bool {
+	return os.Getenv("ENABLE_DEBUG_ENDPOINTS") == "true"
+}

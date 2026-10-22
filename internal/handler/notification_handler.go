@@ -6,6 +6,7 @@ import (
 	"app-kita/internal/notifier"
 	"app-kita/internal/service"
 	"errors"
+	"log/slog"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -28,10 +29,7 @@ type SendNotificationRequest struct {
 func (h *NotificationHandler) SendNotification(c fiber.Ctx) error {
 	var req SendNotificationRequest
 	if err := c.Bind().Body(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"status":  "error",
-			"message": "Payload body tidak valid",
-		})
+		return badBody(c)
 	}
 
 	msg := notifier.Message{Title: req.Title, Body: req.Body}
@@ -49,10 +47,7 @@ func (h *NotificationHandler) SendNotification(c fiber.Ctx) error {
 func (h *NotificationHandler) SendToDevice(c fiber.Ctx) error {
 	var req model.SendDeviceNotificationRequest
 	if err := c.Bind().Body(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"status":  "error",
-			"message": "Payload body tidak valid",
-		})
+		return badBody(c)
 	}
 
 	msg := notifier.Message{Title: req.Title, Body: req.Body}
@@ -67,23 +62,20 @@ func (h *NotificationHandler) SendToDevice(c fiber.Ctx) error {
 }
 
 func notificationError(c fiber.Ctx, err error) error {
-	status := fiber.StatusBadGateway // default: FCM gagal di sisi upstream
-	message := err.Error()
-
 	switch {
-	case errors.Is(err, service.ErrValidation), errors.Is(err, notifier.ErrInvalidArgument):
-		status = fiber.StatusBadRequest
+	case errors.Is(err, service.ErrValidation):
+		return jsonErr(c, fiber.StatusBadRequest, "validation_error", err.Error())
+	case errors.Is(err, notifier.ErrInvalidArgument):
+		return jsonErr(c, fiber.StatusBadRequest, "fcm_invalid_argument", err.Error())
 	case errors.Is(err, service.ErrDeviceNotFound):
-		status = fiber.StatusNotFound
+		return jsonErr(c, fiber.StatusNotFound, "device_not_found", err.Error())
 	case errors.Is(err, service.ErrDeviceNoToken):
-		status = fiber.StatusUnprocessableEntity
+		return jsonErr(c, fiber.StatusUnprocessableEntity, "device_no_token", err.Error())
 	case errors.Is(err, notifier.ErrTokenGone):
-		status = fiber.StatusGone
-		message = "Token FCM sudah tidak berlaku dan sudah dihapus. Device perlu registrasi ulang."
+		return jsonErr(c, fiber.StatusGone, "token_gone",
+			"Token FCM sudah tidak berlaku dan sudah dihapus. Device perlu registrasi ulang.")
 	}
-
-	return c.Status(status).JSON(fiber.Map{
-		"status":  "error",
-		"message": message,
-	})
+	// Default: FCM gagal di sisi upstream.
+	slog.Warn("kirim notifikasi uji gagal", "request_id", middleware.GetRequestID(c), "err", err)
+	return jsonErr(c, fiber.StatusBadGateway, "fcm_error", "Gagal mengirim notifikasi lewat FCM")
 }

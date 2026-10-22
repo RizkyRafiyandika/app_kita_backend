@@ -6,7 +6,6 @@ import (
 	"app-kita/internal/model"
 	"app-kita/internal/service"
 	"errors"
-	"log"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -23,7 +22,7 @@ func NewAuthHandler(s service.AuthService, jwks authn.JWKS) *AuthHandler {
 func (h *AuthHandler) Register(c fiber.Ctx) error {
 	var req model.RegisterRequest
 	if err := c.Bind().Body(&req); err != nil {
-		return invalidBody(c)
+		return badBody(c)
 	}
 
 	data, err := h.service.Register(c.Context(), middleware.DeviceID(c), &req)
@@ -36,7 +35,7 @@ func (h *AuthHandler) Register(c fiber.Ctx) error {
 func (h *AuthHandler) Login(c fiber.Ctx) error {
 	var req model.LoginRequest
 	if err := c.Bind().Body(&req); err != nil {
-		return invalidBody(c)
+		return badBody(c)
 	}
 
 	data, err := h.service.Login(c.Context(), middleware.DeviceID(c), &req)
@@ -49,7 +48,7 @@ func (h *AuthHandler) Login(c fiber.Ctx) error {
 func (h *AuthHandler) Refresh(c fiber.Ctx) error {
 	var req model.RefreshRequest
 	if err := c.Bind().Body(&req); err != nil {
-		return invalidBody(c)
+		return badBody(c)
 	}
 
 	data, err := h.service.Refresh(c.Context(), middleware.DeviceID(c), &req)
@@ -97,21 +96,14 @@ func (h *AuthHandler) JWKS(c fiber.Ctx) error {
 	return c.JSON(h.jwks)
 }
 
-// di cache proxy atau HTTP client.
+// tokenResponse memasang Cache-Control: no-store supaya token tidak tersimpan di cache proxy atau
+// HTTP client (RFC 6749 §5.1).
 func tokenResponse(c fiber.Ctx, status int, message string, data any) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	return c.Status(status).JSON(fiber.Map{
 		"status":  "success",
 		"message": message,
 		"data":    data,
-	})
-}
-
-func invalidBody(c fiber.Ctx) error {
-	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-		"status":  "error",
-		"code":    "invalid_body",
-		"message": "Payload body tidak valid",
 	})
 }
 
@@ -140,10 +132,5 @@ func authError(c fiber.Ctx, err error) error {
 	}
 
 	// Error tak terduga (DB mati, dll.): detailnya ke log, bukan ke klien.
-	log.Printf("auth: %v", err)
-	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-		"status":  "error",
-		"code":    "internal_error",
-		"message": "Terjadi kesalahan di server",
-	})
+	return internalError(c, "auth", err)
 }

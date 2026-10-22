@@ -3,17 +3,37 @@ package config
 import (
 	"fmt"
 	"log"
+	"os"
+	"strings"
+	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
+// DSN membangun koneksi Postgres dari environment. Fail-fast (§13.2): tidak ada kredensial
+// default di kode -- server yang jalan dengan password contoh di production lebih buruk daripada
+// server yang menolak start.
 func DSN() string {
-	host := getEnv("DB_HOST", "localhost")
-	user := getEnv("DB_USER", "postgres")
-	password := getEnv("DB_PASSWORD", "password_kamu")
-	dbname := getEnv("DB_NAME", "database_app_kita")
+	var missing []string
+	need := func(key string) string {
+		v := os.Getenv(key)
+		if v == "" {
+			missing = append(missing, key)
+		}
+		return v
+	}
+	host := need("DB_HOST")
+	user := need("DB_USER")
+	password := need("DB_PASSWORD")
+	dbname := need("DB_NAME")
 	port := getEnv("DB_PORT", "5432")
+	if len(missing) > 0 {
+		log.Fatalf("Konfigurasi database belum lengkap, env berikut wajib diisi: %s\n"+
+			"Salin .env.example ke .env, lalu jalankan lewat `make run` / `make migrate-up`.",
+			strings.Join(missing, ", "))
+	}
 
 	return fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%s sslmode=disable TimeZone=UTC",
 		host, user, password, dbname, port)
@@ -23,7 +43,16 @@ func ConnectDB() *gorm.DB {
 	dsn := DSN()
 
 	// TranslateError: pelanggaran unique index jadi gorm.ErrDuplicatedKey, bukan error pgconn mentah.
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{TranslateError: true})
+	// Logger: hanya query lambat dan error sungguhan. "record not found" adalah alur normal
+	// (cek keberadaan relasi, proposal, dll.), bukan error, jadi tidak dicatat.
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+		TranslateError: true,
+		Logger: logger.New(log.New(os.Stdout, "", log.LstdFlags), logger.Config{
+			SlowThreshold:             200 * time.Millisecond,
+			LogLevel:                  logger.Warn,
+			IgnoreRecordNotFoundError: true,
+		}),
+	})
 	if err != nil {
 		log.Fatal("Gagal konek ke database: ", err)
 	}

@@ -22,23 +22,16 @@ func NewDeviceHandler(s service.DeviceService) *DeviceHandler {
 func (h *DeviceHandler) Register(c fiber.Ctx) error {
 	var req model.RegisterDeviceRequest
 	if err := c.Bind().Body(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"status":  "error",
-			"message": "Payload body tidak valid",
-		})
+		return badBody(c)
 	}
 
 	p := middleware.CurrentUser(c)
 	data, err := h.service.Register(c.Context(), p.UserID, p.DeviceID, &req)
 	if err != nil {
-		status := fiber.StatusInternalServerError
 		if errors.Is(err, service.ErrValidation) {
-			status = fiber.StatusBadRequest
+			return jsonErr(c, fiber.StatusBadRequest, "validation_error", err.Error())
 		}
-		return c.Status(status).JSON(fiber.Map{
-			"status":  "error",
-			"message": err.Error(),
-		})
+		return internalError(c, "device", err)
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{

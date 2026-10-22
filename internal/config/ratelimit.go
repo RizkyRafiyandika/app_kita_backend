@@ -4,6 +4,7 @@ import (
 	"app-kita/internal/ratelimit"
 	"context"
 	"log"
+	"log/slog"
 	"strconv"
 
 	"github.com/redis/go-redis/v9"
@@ -12,7 +13,7 @@ import (
 func LoadRateLimiter(ctx context.Context) ratelimit.Limiter {
 	host := getEnv("REDIS_HOST", "")
 	if host == "" {
-		log.Println("rate limit: REDIS_HOST kosong, pakai token bucket memori (cukup untuk 1 instance)")
+		slog.Info("rate limit: REDIS_HOST kosong, pakai token bucket memori (cukup untuk 1 instance)")
 		mem := ratelimit.NewMemory()
 		mem.StartGC(ctx, 0, 0) // 0,0 -> default: pangkas tiap 10 menit, buang entri menganggur >30 menit
 		return mem
@@ -38,6 +39,6 @@ func LoadRateLimiter(ctx context.Context) ratelimit.Limiter {
 		log.Fatalf("rate limit: gagal konek Redis di %s:%d: %v", host, port, err)
 	}
 
-	log.Printf("rate limit: pakai token bucket Redis di %s:%d (db %d)", host, port, db)
+	slog.Info("rate limit: pakai token bucket Redis", "host", host, "port", port, "db", db)
 	return ratelimit.NewRedis(rdb)
 }

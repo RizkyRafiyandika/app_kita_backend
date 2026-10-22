@@ -16,13 +16,11 @@ import (
 )
 
 func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg config.JWTConfig, limiter ratelimit.Limiter) {
-	// Health check endpoint
-	app.Get("/health", func(c fiber.Ctx) error {
-		return c.JSON(fiber.Map{
-			"status":  "ok",
-			"message": "App-Kita Backend is running",
-		})
-	})
+	health := func(c fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok", "message": "App-Kita Backend is running"})
+	}
+	app.Get("/health", health)
+	app.Get("/healthz", health) // nama di PRD Lampiran A #1
 
 	api := app.Group("/api/v1", middleware.RequireDeviceID())
 
@@ -53,19 +51,23 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	auth.Post("/logout-all", requireAuth, middleware.LimitByUser(limiter, "logout-all", logoutAllRule), requireActiveSession, authHandler.LogoutAll)
 	api.Get("/me", requireAuth, authHandler.Me)
 
-	// Device + notifikasi FCM (butuh login)
+	// Device + notifikasi FCM.
 	deviceRepo := repository.NewDeviceRepository(db)
 	deviceHandler := handler.NewDeviceHandler(service.NewDeviceService(deviceRepo))
 	notifHandler := handler.NewNotificationHandler(service.NewNotificationService(notif, deviceRepo))
 
 	devices := api.Group("/devices", requireAuth, requireActiveSession)
 	devices.Post("/", deviceHandler.Register)
-	devices.Post("/:id/notifications", notifHandler.SendToDevice)
 
+	// Sync push-only dari HP Patient (§12.4, §14.9).
 	syncHandler := handler.NewSyncHandler(service.NewSyncService(repository.NewSyncRepository(db)))
 	api.Post("/sync", requireAuth, requireActiveSession, syncHandler.Sync)
 
-	// Kirim ke token mentah, untuk uji coba. Hapus sebelum production: user mana pun yang
-	// login bisa memakai kredensial Firebase server untuk push ke token apa saja.
-	app.Post("/api/send-notification", requireAuth, requireActiveSession, notifHandler.SendNotification)
+	// Endpoint uji coba FCM. Mati secara default: user mana pun yang login bisa memakai kredensial
+	// Firebase server untuk push ke token apa saja. Nyalakan dengan ENABLE_DEBUG_ENDPOINTS=true
+	// hanya di mesin dev.
+	if config.DebugEndpointsEnabled() {
+		devices.Post("/:id/notifications", notifHandler.SendToDevice)
+		app.Post("/api/send-notification", requireAuth, requireActiveSession, notifHandler.SendNotification)
+	}
 }

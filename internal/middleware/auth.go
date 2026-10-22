@@ -4,7 +4,7 @@ import (
 	"app-kita/internal/authn"
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
@@ -76,7 +76,7 @@ func authFailure(c fiber.Ctx, err error) error {
 	case errors.Is(err, authn.ErrTokenInvalid):
 		return Unauthorized(c, "token_invalid", err.Error())
 	}
-	log.Printf("auth: gagal verifikasi token: %v", err)
+	slog.Error("auth: gagal verifikasi token", "request_id", GetRequestID(c), "err", err)
 	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 		"status":  "error",
 		"code":    "internal_error",
