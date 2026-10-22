@@ -75,3 +75,11 @@ func TestSweeper_Start_TicksThenStopsOnCancel(t *testing.T) {
 func (f *fakeOccurrenceRepo) FindByIDs(ctx context.Context, ids []string) (map[string]model.Occurrence, error) {
 	return map[string]model.Occurrence{}, nil
 }
+
+func (f *fakeOccurrenceRepo) FindForObserver(ctx context.Context, patientID, from, to string) ([]model.ObservedOccurrence, error) {
+	return nil, nil
+}
+
+func (f *fakeOccurrenceRepo) FindAnchor(ctx context.Context, patientID string, asOf time.Time) (*model.Occurrence, error) {
+	return nil, nil
+}

@@ -1,0 +1,355 @@
+package service
+
+import (
+	"app-kita/internal/model"
+	"app-kita/internal/repository"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+const (
+	dateLayout = "2006-01-02"
+
+	// contactLostAfter: HP aktif yang diam lebih lama dari ini dianggap CONTACT_LOST (§9.4).
+	// Sama dengan ambang sweeper.
+	contactLostAfter = 12 * time.Hour
+
+	// Rentang riwayat per level (§12.3): View Basic hanya ringkasan 7 hari.
+	historyDaysBasic = 7
+	historyDaysFull  = 90
+)
+
+// Date source: dari mana tanggal "hari ini" untuk Patient ditentukan.
+const (
+	DateFromQuery    = "query"        // klien mengirim ?date=
+	DateInferred     = "inferred"     // diturunkan dari occurrence terakhir Patient
+	DateUTCFallback  = "utc_fallback" // Patient belum punya occurrence sama sekali
+	maxPlausibleSkew = 14 * time.Hour // zona waktu dunia berada di UTC-12..UTC+14
+)
+
+// ObservedItem: satu dosis di layar Observer. item_id dan public_label hanya untuk VIEW_FULL ke
+// atas (§12.3); View Basic hanya melihat jam dan status.
+type ObservedItem struct {
+	OccurrenceID string    `json:"occurrence_id"`
+	DueAt        time.Time `json:"due_at"`
+	LocalLabel   string    `json:"local_label"`
+	Status       string    `json:"status"`
+	ItemID       string    `json:"item_id,omitempty"`
+	PublicLabel  *string   `json:"public_label,omitempty"`
+}
+
+// ObservedContact: bahan untuk menjelaskan layar kosong (P3, §9.4, §12.7). Layar Observer tidak
+// boleh kosong tanpa kalimat: klien memilih kalimatnya dari state + schedule_covers_date.
+type ObservedContact struct {
+	State              string     `json:"state"`
+	LastSeenAt         *time.Time `json:"last_seen_at"`
+	LastSyncAt         *time.Time `json:"last_sync_at"`
+	HorizonUntil       *time.Time `json:"horizon_until"`
+	ScheduleCoversDate bool       `json:"schedule_covers_date"`
+}
+
+// ObservedToday adalah balasan GET /observed/:patient_id/today.
+type ObservedToday struct {
+	PatientID       string          `json:"patient_id"`
+	PermissionLevel string          `json:"permission_level"`
+	Date            string          `json:"date"`
+	DateSource      string          `json:"date_source"`
+	Items           []ObservedItem  `json:"items"`
+	Contact         ObservedContact `json:"contact"`
+}
+
+type StatusCounts struct {
+	Taken      int `json:"taken"`
+	Skipped    int `json:"skipped"`
+	Missed     int `json:"missed"`
+	Unreminded int `json:"unreminded"`
+	Pending    int `json:"pending"`
+}
+
+// Adherence mengikuti rumus yang dikunci di §8.5: TAKEN / (TAKEN + SKIPPED + MISSED).
+// UNREMINDED keluar dari penyebut dan dilaporkan terpisah. nil kalau penyebutnya nol.
+func (c StatusCounts) Adherence() *float64 {
+	denom := c.Taken + c.Skipped + c.Missed
+	if denom == 0 {
+		return nil
+	}
+	v := math.Round(float64(c.Taken)/float64(denom)*10000) / 10000
+	return &v
+}
+
+func (c *StatusCounts) add(status string) {
+	switch status {
+	case model.StatusTaken:
+		c.Taken++
+	case model.StatusSkipped:
+		c.Skipped++
+	case model.StatusMissed:
+		c.Missed++
+	case model.StatusUnreminded:
+		c.Unreminded++
+	default:
+		c.Pending++
+	}
+}
+
+type ObservedDay struct {
+	Date      string         `json:"date"`
+	Counts    StatusCounts   `json:"counts"`
+	Adherence *float64       `json:"adherence"`
+	Items     []ObservedItem `json:"items,omitempty"` // hanya VIEW_FULL ke atas
+}
+
+// ObservedHistory adalah balasan GET /observed/:patient_id/history.
+type ObservedHistory struct {
+	PatientID       string          `json:"patient_id"`
+	PermissionLevel string          `json:"permission_level"`
+	From            string          `json:"from"`
+	To              string          `json:"to"`
+	Totals          StatusCounts    `json:"totals"`
+	Adherence       *float64        `json:"adherence"`
+	Days            []ObservedDay   `json:"days"`
+	Contact         ObservedContact `json:"contact"`
+}
+
+type ObservedService interface {
+	// List: orang yang dipantau user ini (§12.7).
+	List(ctx context.Context, observerID string) ([]model.ObservedPatientView, error)
+	// Today: dosis Patient pada tanggal lokalnya. date kosong = "hari ini" menurut Patient.
+	Today(ctx context.Context, observerID, patientID, date string) (*ObservedToday, error)
+	// History: ringkasan per hari sampai hari ini menurut Patient, maksimal sesuai level.
+	History(ctx context.Context, observerID, patientID string, days int) (*ObservedHistory, error)
+}
+
+type observedService struct {
+	links   repository.FamilyLinkRepository
+	occ     repository.OccurrenceRepository
+	users   repository.UserRepository
+	devices repository.DeviceRepository
+	now     func() time.Time
+}
+
+func NewObservedService(links repository.FamilyLinkRepository, occ repository.OccurrenceRepository,
+	users repository.UserRepository, devices repository.DeviceRepository) ObservedService {
+	return &observedService{
+		links: links, occ: occ, users: users, devices: devices,
+		now: func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (s *observedService) List(ctx context.Context, observerID string) ([]model.ObservedPatientView, error) {
+	views, err := s.links.ListObservedViews(ctx, observerID)
+	if views == nil {
+		views = []model.ObservedPatientView{}
+	}
+	return views, err
+}
+
+func (s *observedService) Today(ctx context.Context, observerID, patientID, date string) (*ObservedToday, error) {
+	link, err := s.authorize(ctx, observerID, patientID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+
+	offset, hasOffset, err := s.localOffset(ctx, patientID, now)
+	if err != nil {
+		return nil, err
+	}
+	day, source, err := resolveDate(date, now, offset, hasOffset)
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := s.occ.FindForObserver(ctx, patientID, day, day)
+	if err != nil {
+		return nil, err
+	}
+	contact, err := s.contact(ctx, patientID, now, day, offset)
+	if err != nil {
+		return nil, err
+	}
+
+	full := link.PermissionLevel != model.LevelViewBasic
+	items := make([]ObservedItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, toItem(r, full))
+	}
+	return &ObservedToday{
+		PatientID: patientID, PermissionLevel: link.PermissionLevel,
+		Date: day, DateSource: source, Items: items, Contact: contact,
+	}, nil
+}
+
+func (s *observedService) History(ctx context.Context, observerID, patientID string, days int) (*ObservedHistory, error) {
+	link, err := s.authorize(ctx, observerID, patientID)
+	if err != nil {
+		return nil, err
+	}
+	full := link.PermissionLevel != model.LevelViewBasic
+	maxDays := historyDaysBasic
+	if full {
+		maxDays = historyDaysFull
+	}
+	if days <= 0 || days > maxDays {
+		days = maxDays
+	}
+
+	now := s.now()
+	offset, hasOffset, err := s.localOffset(ctx, patientID, now)
+	if err != nil {
+		return nil, err
+	}
+	to, _, err := resolveDate("", now, offset, hasOffset)
+	if err != nil {
+		return nil, err
+	}
+	toDate, _ := time.Parse(dateLayout, to)
+	from := toDate.AddDate(0, 0, -(days - 1)).Format(dateLayout)
+
+	rows, err := s.occ.FindForObserver(ctx, patientID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	contact, err := s.contact(ctx, patientID, now, to, offset)
+	if err != nil {
+		return nil, err
+	}
+
+	// Satu entri per hari dalam rentang, termasuk hari tanpa dosis -- "tidak ada data" pada hari
+	// tertentu tetap terlihat sebagai baris kosong, bukan hilang dari grafik.
+	byDate := make(map[string]*ObservedDay, days)
+	out := make([]ObservedDay, days)
+	for i := range out {
+		d := toDate.AddDate(0, 0, -(days - 1 - i)).Format(dateLayout)
+		out[i] = ObservedDay{Date: d}
+		byDate[d] = &out[i]
+	}
+	var totals StatusCounts
+	for _, r := range rows {
+		day := byDate[r.LocalDate.String()]
+		if day == nil {
+			continue
+		}
+		day.Counts.add(r.Status)
+		totals.add(r.Status)
+		if full {
+			day.Items = append(day.Items, toItem(r, true))
+		}
+	}
+	for i := range out {
+		out[i].Adherence = out[i].Counts.Adherence()
+	}
+
+	return &ObservedHistory{
+		PatientID: patientID, PermissionLevel: link.PermissionLevel,
+		From: from, To: to, Totals: totals, Adherence: totals.Adherence(),
+		Days: out, Contact: contact,
+	}, nil
+}
+
+// authorize adalah inti ReBAC: dicek TIAP request supaya revoke berlaku seketika (§12.6). Bacaan
+// yang lolos dicatat ke last_viewed_at untuk halaman "Siapa yang memantau saya".
+func (s *observedService) authorize(ctx context.Context, observerID, patientID string) (*model.FamilyLink, error) {
+	if !isUUID(patientID) {
+		return nil, fmt.Errorf("%w: patient_id harus UUID", ErrValidation)
+	}
+	link, err := s.links.FindActiveLink(ctx, patientID, observerID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrLinkForbidden
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.links.TouchLastViewed(ctx, link.ID, s.now()); err != nil {
+		// Gagal mencatat bacaan tidak boleh menggagalkan bacaannya.
+		slog.WarnContext(ctx, "gagal mencatat last_viewed_at", "link_id", link.ID, "err", err)
+	}
+	return link, nil
+}
+
+// localOffset menurunkan selisih jam lokal Patient terhadap UTC dari occurrence-nya sendiri:
+// (local_date + local_label) - due_at. Server tetap tidak menyimpan zona waktu (§6.2); angka ini
+// murni aritmetika di atas data yang sudah dihitung klien, jadi ikut berubah kalau Patient
+// pindah zona dan jadwal barunya naik.
+func (s *observedService) localOffset(ctx context.Context, patientID string, now time.Time) (time.Duration, bool, error) {
+	anchor, err := s.occ.FindAnchor(ctx, patientID, now)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	hm, err := time.Parse("15:04", anchor.LocalLabel)
+	if err != nil {
+		return 0, false, nil
+	}
+	d := time.Time(anchor.LocalDate)
+	local := time.Date(d.Year(), d.Month(), d.Day(), hm.Hour(), hm.Minute(), 0, 0, time.UTC)
+	offset := local.Sub(anchor.DueAt.UTC()).Round(15 * time.Minute)
+	if offset.Abs() > maxPlausibleSkew {
+		return 0, false, nil
+	}
+	return offset, true, nil
+}
+
+func resolveDate(query string, now time.Time, offset time.Duration, hasOffset bool) (string, string, error) {
+	if query != "" {
+		if _, err := time.Parse(dateLayout, query); err != nil {
+			return "", "", fmt.Errorf("%w: date harus berformat YYYY-MM-DD", ErrValidation)
+		}
+		return query, DateFromQuery, nil
+	}
+	if hasOffset {
+		return now.Add(offset).Format(dateLayout), DateInferred, nil
+	}
+	return now.Format(dateLayout), DateUTCFallback, nil
+}
+
+func (s *observedService) contact(ctx context.Context, patientID string, now time.Time, day string, offset time.Duration) (ObservedContact, error) {
+	user, err := s.users.FindByID(ctx, patientID)
+	if err != nil {
+		return ObservedContact{}, err
+	}
+	c := ObservedContact{LastSyncAt: user.LastSyncAt, HorizonUntil: user.HorizonUntil}
+
+	// Jadwal hari itu sudah naik kalau horizon melewati akhir hari itu di jam lokal Patient.
+	if d, err := time.Parse(dateLayout, day); err == nil && user.HorizonUntil != nil {
+		dayEndUTC := d.Add(24 * time.Hour).Add(-offset)
+		c.ScheduleCoversDate = !user.HorizonUntil.Before(dayEndUTC)
+	}
+
+	device, err := s.devices.FindLatestActive(ctx, patientID)
+	switch {
+	case err == nil:
+		c.LastSeenAt = &device.LastSeenAt
+	case !errors.Is(err, gorm.ErrRecordNotFound):
+		return ObservedContact{}, err
+	}
+
+	switch {
+	case user.LastSyncAt == nil:
+		c.State = model.ContactNeverSynced
+	case device == nil:
+		c.State = model.ContactNoDevice
+	case now.Sub(device.LastSeenAt) > contactLostAfter:
+		c.State = model.ContactLost
+	default:
+		c.State = model.ContactOK
+	}
+	return c, nil
+}
+
+func toItem(r model.ObservedOccurrence, full bool) ObservedItem {
+	item := ObservedItem{OccurrenceID: r.ID, DueAt: r.DueAt, LocalLabel: r.LocalLabel, Status: r.Status}
+	if full {
+		item.ItemID = r.ItemID
+		item.PublicLabel = r.PublicLabel
+	}
+	return item
+}

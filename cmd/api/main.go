@@ -11,6 +11,7 @@ import (
 	"app-kita/internal/repository"
 	"app-kita/internal/routes"
 	"app-kita/internal/scheduler"
+	"app-kita/internal/service"
 	"context"
 	"log"
 	"log/slog"
@@ -47,7 +48,12 @@ func main() {
 		repository.NewDeviceRepository(db),
 		notif,
 	)
+	manageSvc := service.NewManageService(repository.NewManageRepository(db), repository.NewFamilyLinkRepository(db))
+	janitor := scheduler.NewJanitor(
+		scheduler.JanitorJob{Name: "expire_proposals", Run: manageSvc.ExpireOverdue},
+	)
 	go worker.Start(bg, 10*time.Second)
+	go janitor.Start(bg, 5*time.Minute)
 
 	routes.SetupRoutes(app, db, notif, jwtCfg, limiter)
 	port := os.Getenv("PORT")

@@ -38,6 +38,8 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	refreshRule := ratelimit.RuleFromWindow(15, time.Minute)
 	logoutRule := ratelimit.RuleFromWindow(10, time.Minute)
 	logoutAllRule := ratelimit.RuleFromWindow(5, time.Minute)
+	claimIPRule := ratelimit.RuleFromWindow(5, time.Minute)  // §12.2
+	claimUserRule := ratelimit.RuleFromWindow(20, time.Hour) // §12.2
 
 	auth := api.Group("/auth")
 	auth.Post("/register", middleware.LimitByIP(limiter, "register", registerRule), authHandler.Register)
@@ -63,6 +65,43 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	// Sync push-only dari HP Patient (§12.4, §14.9).
 	syncHandler := handler.NewSyncHandler(service.NewSyncService(repository.NewSyncRepository(db)))
 	api.Post("/sync", requireAuth, requireActiveSession, syncHandler.Sync)
+
+	// Linking keluarga (§12.2, §12.6) + endpoint Observer read-only.
+	linkRepo := repository.NewFamilyLinkRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	linkSvc := service.NewFamilyLinkService(linkRepo, userRepo)
+	observedSvc := service.NewObservedService(linkRepo, repository.NewOccurrenceRepository(db), userRepo, deviceRepo)
+	linkHandler := handler.NewFamilyLinkHandler(linkSvc, observedSvc)
+
+	manageSvc := service.NewManageService(repository.NewManageRepository(db), linkRepo)
+	manageHandler := handler.NewManageHandler(manageSvc, linkSvc)
+
+	// Aksi Patient yang mengubah relasi butuh sesi aktif (pencabutan login berlaku seketika).
+	links := api.Group("/links", requireAuth, requireActiveSession)
+	links.Post("/invite", linkHandler.Invite) // Patient: buat kode undangan
+	links.Post("/claim",                      // Observer: tukar kode -> claimed
+		middleware.LimitByIP(limiter, "link-claim", claimIPRule),
+		middleware.LimitByUser(limiter, "link-claim", claimUserRule),
+		linkHandler.Claim,
+	)
+	links.Post("/approve", linkHandler.Approve)        // Patient: claimed -> active
+	links.Post("/reject", linkHandler.Reject)          // Patient: claimed -> revoked
+	links.Post("/revoke", linkHandler.Revoke)          // Patient: active -> revoked (seketika)
+	links.Get("/observers", linkHandler.ListObservers) // "Siapa yang memantau saya"
+	links.Post("/level", linkHandler.SetLevel)         // Patient: ubah level izin relasi aktif
+	links.Post("/upgrade", manageHandler.UpgradeLink)  // = level MANAGE_LIMITED
+
+	// Observer membaca data patient. ReBAC dicek service tiap request (revoke seketika), jadi cukup
+	// lapis 3 (JWT) -- lihat docs/auth.md §1.9.
+	api.Get("/observed", requireAuth, linkHandler.ListObserved)
+	api.Get("/observed/:patient_id/today", requireAuth, linkHandler.ObservedToday)
+	api.Get("/observed/:patient_id/history", requireAuth, linkHandler.ObservedHistory)
+
+	// Penanggung Jawab (§6.4, §14.11): PIN step-up + proposal.
+	api.Post("/manage-pin", requireAuth, requireActiveSession, manageHandler.SetPin)
+	api.Post("/proposals", requireAuth, requireActiveSession, manageHandler.CreateProposal)
+	api.Get("/proposals/pending", requireAuth, requireActiveSession, manageHandler.ListPending)
+	api.Patch("/proposals/:id", requireAuth, requireActiveSession, manageHandler.Resolve)
 
 	// Endpoint uji coba FCM. Mati secara default: user mana pun yang login bisa memakai kredensial
 	// Firebase server untuk push ke token apa saja. Nyalakan dengan ENABLE_DEBUG_ENDPOINTS=true

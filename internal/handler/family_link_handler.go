@@ -1,0 +1,144 @@
+package handler
+
+import (
+	"app-kita/internal/middleware"
+	"app-kita/internal/model"
+	"app-kita/internal/service"
+	"context"
+	"errors"
+	"strconv"
+
+	"github.com/gofiber/fiber/v3"
+)
+
+type FamilyLinkHandler struct {
+	service  service.FamilyLinkService
+	observed service.ObservedService
+}
+
+func NewFamilyLinkHandler(s service.FamilyLinkService, o service.ObservedService) *FamilyLinkHandler {
+	return &FamilyLinkHandler{service: s, observed: o}
+}
+
+func (h *FamilyLinkHandler) Invite(c fiber.Ctx) error {
+	p := middleware.CurrentUser(c)
+	resp, err := h.service.Invite(c.Context(), p.UserID)
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"status": "success", "data": resp})
+}
+
+func (h *FamilyLinkHandler) Claim(c fiber.Ctx) error {
+	var req model.ClaimRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return badBody(c)
+	}
+	p := middleware.CurrentUser(c)
+	result, err := h.service.Claim(c.Context(), p.UserID, req.Code)
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status":  "success",
+		"message": "Kode diterima, menunggu persetujuan pemilik akun",
+		"data":    result,
+	})
+}
+
+func (h *FamilyLinkHandler) Approve(c fiber.Ctx) error {
+	return h.patientAction(c, h.service.Approve, "Relasi disetujui")
+}
+
+func (h *FamilyLinkHandler) Reject(c fiber.Ctx) error {
+	return h.patientAction(c, h.service.Reject, "Relasi ditolak")
+}
+
+func (h *FamilyLinkHandler) Revoke(c fiber.Ctx) error {
+	return h.patientAction(c, h.service.Revoke, "Akses dicabut")
+}
+
+func (h *FamilyLinkHandler) patientAction(c fiber.Ctx, fn func(ctx context.Context, patientID, linkID string) error, msg string) error {
+	var req model.LinkActionRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return badBody(c)
+	}
+	p := middleware.CurrentUser(c)
+	if err := fn(c.Context(), p.UserID, req.LinkID); err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "message": msg})
+}
+
+// SetLevel: Patient mengubah level izin relasi aktif. body { "link_id": "...", "level": "VIEW_FULL" }.
+func (h *FamilyLinkHandler) SetLevel(c fiber.Ctx) error {
+	var req model.SetLevelRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return badBody(c)
+	}
+	p := middleware.CurrentUser(c)
+	if err := h.service.SetLevel(c.Context(), p.UserID, req.LinkID, req.Level); err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "message": "Level izin diperbarui"})
+}
+
+func (h *FamilyLinkHandler) ListObservers(c fiber.Ctx) error {
+	p := middleware.CurrentUser(c)
+	views, err := h.service.ListObservers(c.Context(), p.UserID)
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "data": views})
+}
+
+// ListObserved: GET /observed -- orang yang dipantau user ini (claimed + active).
+func (h *FamilyLinkHandler) ListObserved(c fiber.Ctx) error {
+	p := middleware.CurrentUser(c)
+	views, err := h.observed.List(c.Context(), p.UserID)
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "data": views})
+}
+
+// ObservedToday: GET /observed/:patient_id/today?date=YYYY-MM-DD (date opsional).
+func (h *FamilyLinkHandler) ObservedToday(c fiber.Ctx) error {
+	p := middleware.CurrentUser(c)
+	data, err := h.observed.Today(c.Context(), p.UserID, c.Params("patient_id"), c.Query("date"))
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "data": data})
+}
+
+// ObservedHistory: GET /observed/:patient_id/history?days=N. Batas hari mengikuti level (§12.3).
+func (h *FamilyLinkHandler) ObservedHistory(c fiber.Ctx) error {
+	days, _ := strconv.Atoi(c.Query("days"))
+	p := middleware.CurrentUser(c)
+	data, err := h.observed.History(c.Context(), p.UserID, c.Params("patient_id"), days)
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "data": data})
+}
+
+func linkError(c fiber.Ctx, err error) error {
+	switch {
+	case errors.Is(err, service.ErrValidation):
+		return jsonErr(c, fiber.StatusBadRequest, "validation_error", err.Error())
+	case errors.Is(err, service.ErrInviteInvalid), errors.Is(err, service.ErrInviteExpired):
+		return jsonErr(c, fiber.StatusBadRequest, "invite_invalid", err.Error())
+	case errors.Is(err, service.ErrSelfLink):
+		return jsonErr(c, fiber.StatusBadRequest, "self_link", err.Error())
+	case errors.Is(err, service.ErrLinkWrongState), errors.Is(err, service.ErrAlreadyMonitored):
+		return jsonErr(c, fiber.StatusConflict, "link_conflict", err.Error())
+	case errors.Is(err, service.ErrLinkNotFound):
+		return jsonErr(c, fiber.StatusNotFound, "link_not_found", err.Error())
+	case errors.Is(err, service.ErrLinkForbidden):
+		return jsonErr(c, fiber.StatusForbidden, "forbidden", err.Error())
+	case errors.Is(err, service.ErrPinNotSet):
+		return jsonErr(c, fiber.StatusConflict, "pin_not_set", err.Error())
+	}
+	return internalError(c, "link", err)
+}

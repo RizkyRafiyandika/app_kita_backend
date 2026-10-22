@@ -10,4 +10,7 @@ type User struct {
 	CreatedAt    time.Time  `gorm:"not null" json:"created_at"`
 	HorizonUntil *time.Time `json:"-"`
 	LastSyncAt   *time.Time `json:"-"`
+	// PIN step-up Penanggung Jawab (§6.4). NULL = fitur MANAGE_LIMITED nonaktif untuk user ini.
+	ManagePinHash  *string    `json:"-"`
+	ManagePinSetAt *time.Time `json:"-"`
 }

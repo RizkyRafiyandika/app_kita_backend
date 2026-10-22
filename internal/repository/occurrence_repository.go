@@ -3,6 +3,7 @@ package repository
 import (
 	"app-kita/internal/model"
 	"context"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -19,6 +20,12 @@ type OccurrenceRepository interface {
 	FindByIDs(ctx context.Context, ids []string) (map[string]model.Occurrence, error)
 	FindByID(ctx context.Context, id string) (*model.Occurrence, error)
 	FindOverdueUnacted(ctx context.Context, asOf time.Time) ([]model.Occurrence, error)
+	// FindForObserver: occurrence patient dengan local_date dalam [from, to] (YYYY-MM-DD), status
+	// dari occurrence_status(), urut due_at. Baris notify_observer=false tidak ikut (§5.2).
+	FindForObserver(ctx context.Context, patientID, from, to string) ([]model.ObservedOccurrence, error)
+	// FindAnchor: occurrence terakhir yang due_at <= asOf, atau kalau tidak ada, yang pertama
+	// sesudahnya. Dipakai untuk menurunkan selisih jam lokal Patient (lihat ObservedService).
+	FindAnchor(ctx context.Context, patientID string, asOf time.Time) (*model.Occurrence, error)
 }
 
 type occurrenceRepository struct {
@@ -86,4 +93,36 @@ func (r *occurrenceRepository) FindOverdueUnacted(ctx context.Context, asOf time
 		Where("occurrences.due_at < users.horizon_until").
 		Find(&rows).Error
 	return rows, err
+}
+
+func (r *occurrenceRepository) FindForObserver(ctx context.Context, patientID, from, to string) ([]model.ObservedOccurrence, error) {
+	var rows []model.ObservedOccurrence
+	err := r.db.WithContext(ctx).
+		Table("occurrences AS o").
+		Select(`o.id, o.item_id, o.due_at, o.local_label, o.local_date,
+			occurrence_status(o.outcome, o.delivery_state, o.due_at, o.window_min) AS status,
+			s.public_label`).
+		Joins("LEFT JOIN shared_items s ON s.id = o.item_id AND s.patient_id = o.patient_id").
+		Where("o.patient_id = ? AND o.local_date BETWEEN ? AND ? AND o.notify_observer", patientID, from, to).
+		Order("o.due_at").
+		Scan(&rows).Error
+	return rows, err
+}
+
+func (r *occurrenceRepository) FindAnchor(ctx context.Context, patientID string, asOf time.Time) (*model.Occurrence, error) {
+	var occ model.Occurrence
+	err := r.db.WithContext(ctx).
+		Where("patient_id = ? AND due_at <= ?", patientID, asOf).
+		Order("due_at DESC").
+		First(&occ).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = r.db.WithContext(ctx).
+			Where("patient_id = ? AND due_at > ?", patientID, asOf).
+			Order("due_at").
+			First(&occ).Error
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &occ, nil
 }

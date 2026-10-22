@@ -42,3 +42,15 @@ type OccurrenceWithStatus struct {
 	Occurrence
 	Status string `gorm:"column:status" json:"status"`
 }
+
+// ObservedOccurrence: satu occurrence seperti dilihat Observer. Status dihitung oleh
+// occurrence_status() saat dibaca (§6.1); public_label dari shared_items milik patient yang sama.
+type ObservedOccurrence struct {
+	ID          string    `gorm:"column:id"`
+	ItemID      string    `gorm:"column:item_id"`
+	DueAt       time.Time `gorm:"column:due_at"`
+	LocalLabel  string    `gorm:"column:local_label"`
+	LocalDate   DateOnly  `gorm:"column:local_date"`
+	Status      string    `gorm:"column:status"`
+	PublicLabel *string   `gorm:"column:public_label"`
+}
