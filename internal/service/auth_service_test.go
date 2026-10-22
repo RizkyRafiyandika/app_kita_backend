@@ -93,6 +93,23 @@ func (f *fakeAuthRepo) DetachUserDevices(_ context.Context, userID string) error
 	return nil
 }
 
+func (f *fakeAuthRepo) OtherActiveDevices(_ context.Context, userID, except string) ([]string, error) {
+	var ids []string
+	for _, d := range f.devices {
+		if d.UserID == userID && d.IsActive && d.ID != except {
+			ids = append(ids, d.ID)
+		}
+	}
+	return ids, nil
+}
+
+func (f *fakeAuthRepo) SetDeviceActive(_ context.Context, id string) error {
+	if d, ok := f.devices[id]; ok {
+		d.IsActive = true
+	}
+	return nil
+}
+
 func (f *fakeAuthRepo) CreateSession(_ context.Context, s *model.Session) error {
 	for _, existing := range f.sessions {
 		// Meniru idx_session_active_device.
@@ -353,6 +370,8 @@ func TestLogin_SameDeviceReplacesOldSession(t *testing.T) {
 	}
 }
 
+// Login di HP kedua tetap berhasil (sesinya sah), tapi HP itu belum menjadi device aktif:
+// satu perangkat aktif per akun (§12.4).
 func TestLogin_OtherDeviceKeepsBothSessions(t *testing.T) {
 	e := newTestAuth(t)
 	a := e.register(t, phoneA)
@@ -362,6 +381,40 @@ func TestLogin_OtherDeviceKeepsBothSessions(t *testing.T) {
 		if err := e.svc.CheckSession(ctx, e.principal(t, token).SessionID); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	if !a.DeviceActive || b.DeviceActive {
+		t.Fatalf("mau HP A aktif dan HP B belum aktif, dapat A=%v B=%v", a.DeviceActive, b.DeviceActive)
+	}
+	if !e.repo.devices[phoneA].IsActive || e.repo.devices[phoneB].IsActive {
+		t.Fatal("hanya HP A yang boleh aktif sebelum pengguna memindahkan pengingat")
+	}
+}
+
+// "Pindahkan pengingat ke HP ini": HP baru aktif, HP lama dinonaktifkan dan sesinya dicabut.
+func TestActivateDevice_MovesActiveDevice(t *testing.T) {
+	e := newTestAuth(t)
+	a := e.register(t, phoneA)
+	e.repo.devices[phoneA].FCMToken = strPtr("token-a")
+	b := e.login(t, phoneB)
+
+	if err := e.svc.ActivateDevice(ctx, e.principal(t, b.AccessToken)); err != nil {
+		t.Fatalf("ActivateDevice: %v", err)
+	}
+	if !e.repo.devices[phoneB].IsActive {
+		t.Fatal("HP B harus aktif")
+	}
+	if old := e.repo.devices[phoneA]; old.IsActive || old.FCMToken != nil {
+		t.Fatalf("HP A harus nonaktif tanpa token FCM, dapat active=%v token=%v", old.IsActive, old.FCMToken)
+	}
+	assertRevoked(t, e.session(t, a.AccessToken), model.RevokeReplaced)
+	if err := e.svc.CheckSession(ctx, e.principal(t, b.AccessToken).SessionID); err != nil {
+		t.Fatalf("sesi HP B harus tetap aktif: %v", err)
+	}
+
+	// Login ulang di HP A sekarang yang jadi "HP kedua".
+	again := e.login(t, phoneA)
+	if again.DeviceActive {
+		t.Fatal("HP A tidak boleh otomatis aktif kembali")
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/mail"
 	"strings"
 	"time"
@@ -53,6 +53,9 @@ type AuthService interface {
 	LogoutAll(ctx context.Context, p authn.Principal) error
 	Me(ctx context.Context, p authn.Principal) (*model.User, error)
 	CheckSession(ctx context.Context, sessionID string) error
+	// ActivateDevice: "Pindahkan pengingat ke HP ini" (§12.4, §14.6). Device sesi ini jadi
+	// satu-satunya device aktif akun; device lain dinonaktifkan dan sesinya dicabut.
+	ActivateDevice(ctx context.Context, p authn.Principal) error
 }
 
 type authService struct {
@@ -169,14 +172,23 @@ func (s *authService) Login(ctx context.Context, rawDeviceID string, req *model.
 
 // openSession mengikat device ke user, mencabut sesi lama di device itu, lalu menerbitkan
 // sesi + pasangan token baru. Wajib dipanggil di dalam transaksi.
+//
+// Satu perangkat aktif per akun (§12.4): kalau akun ini sudah aktif di HP lain, login di HP ini
+// tetap berhasil, tapi device-nya tidak aktif (tidak menerima push, tidak boleh sync) sampai
+// pengguna memilih "Pindahkan pengingat ke HP ini" (ActivateDevice). Dua HP yang sama-sama
+// berbunyi bukan bug sinkronisasi, tapi risiko obat terminum dua kali.
 func (s *authService) openSession(ctx context.Context, tx repository.AuthRepository, user *model.User, deviceID, appVersion string) (*model.AuthResponse, error) {
 	now := s.cfg.Now()
 
+	others, err := tx.OtherActiveDevices(ctx, user.ID, deviceID)
+	if err != nil {
+		return nil, err
+	}
 	device := &model.Device{
 		ID:         deviceID,
 		UserID:     user.ID,
 		AppVersion: appVersionOrDefault(appVersion),
-		IsActive:   true,
+		IsActive:   len(others) == 0,
 		LastSeenAt: now,
 	}
 	if err := tx.AttachDevice(ctx, device); err != nil {
@@ -212,7 +224,32 @@ func (s *authService) openSession(ctx context.Context, tx repository.AuthReposit
 	if err != nil {
 		return nil, err
 	}
-	return &model.AuthResponse{TokenPair: s.tokenPair(access, accessExpiresAt, refresh, now), User: user}, nil
+	return &model.AuthResponse{
+		TokenPair:    s.tokenPair(access, accessExpiresAt, refresh, now),
+		User:         user,
+		DeviceActive: device.IsActive,
+	}, nil
+}
+
+func (s *authService) ActivateDevice(ctx context.Context, p authn.Principal) error {
+	now := s.cfg.Now()
+	return s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
+		others, err := tx.OtherActiveDevices(ctx, p.UserID, p.DeviceID)
+		if err != nil {
+			return err
+		}
+		for _, id := range others {
+			// HP lama berhenti menerima push seketika, dan login-nya dicabut: refresh berikutnya
+			// gagal, jadi app di HP itu tahu dia sudah dipindahkan.
+			if err := tx.DetachDevice(ctx, id); err != nil {
+				return err
+			}
+			if err := tx.RevokeDeviceSessions(ctx, id, model.RevokeReplaced, now); err != nil {
+				return err
+			}
+		}
+		return tx.SetDeviceActive(ctx, p.DeviceID)
+	})
 }
 
 func (s *authService) Refresh(ctx context.Context, rawDeviceID string, req *model.RefreshRequest) (*model.TokenPair, error) {
@@ -257,11 +294,11 @@ func (s *authService) Refresh(ctx context.Context, rawDeviceID string, req *mode
 			// Token sah hanya dipakai sekali. Muncul lagi = dua pihak memegangnya, dan server
 			// tidak bisa tahu mana yang asli. Matikan sesinya; pemilik asli cukup login ulang.
 			denied = ErrTokenReused
-			log.Printf("auth: refresh token dipakai ulang, sesi %s dicabut", session.ID)
+			slog.WarnContext(ctx, "auth: refresh token dipakai ulang, sesi dicabut", "session_id", session.ID)
 			return tx.RevokeSession(ctx, session.ID, model.RevokeRefreshReuse, now)
 		case session.DeviceID != deviceID:
 			denied = authn.ErrTokenInvalid
-			log.Printf("auth: refresh sesi %s datang dari device lain (%s), sesi dicabut", session.ID, deviceID)
+			slog.WarnContext(ctx, "auth: refresh datang dari device lain, sesi dicabut", "session_id", session.ID, "device_id", deviceID)
 			return tx.RevokeSession(ctx, session.ID, model.RevokeDeviceMismatch, now)
 		case !now.Before(rt.ExpiresAt):
 			denied = authn.ErrTokenInvalid

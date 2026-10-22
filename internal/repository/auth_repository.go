@@ -22,6 +22,9 @@ type AuthRepository interface {
 	// logout tidak lagi menerima alert.
 	DetachDevice(ctx context.Context, deviceID string) error
 	DetachUserDevices(ctx context.Context, userID string) error
+	// OtherActiveDevices: device aktif milik user selain exceptDeviceID (§12.4).
+	OtherActiveDevices(ctx context.Context, userID, exceptDeviceID string) ([]string, error)
+	SetDeviceActive(ctx context.Context, deviceID string) error
 
 	CreateSession(ctx context.Context, session *model.Session) error
 	FindSessionByID(ctx context.Context, id string) (*model.Session, error)
@@ -89,6 +92,20 @@ func (r *authRepository) DetachUserDevices(ctx context.Context, userID string) e
 	return r.db.WithContext(ctx).Model(&model.Device{}).
 		Where("user_id = ?", userID).
 		Updates(map[string]any{"fcm_token": nil, "is_active": false}).Error
+}
+
+func (r *authRepository) OtherActiveDevices(ctx context.Context, userID, exceptDeviceID string) ([]string, error) {
+	var ids []string
+	err := r.db.WithContext(ctx).Model(&model.Device{}).
+		Where("user_id = ? AND is_active = true AND id <> ?", userID, exceptDeviceID).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+func (r *authRepository) SetDeviceActive(ctx context.Context, deviceID string) error {
+	return r.db.WithContext(ctx).Model(&model.Device{}).
+		Where("id = ?", deviceID).
+		Update("is_active", true).Error
 }
 
 func (r *authRepository) CreateSession(ctx context.Context, session *model.Session) error {

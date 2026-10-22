@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -28,6 +29,13 @@ type fakeDeviceRepo struct {
 
 func (f *fakeDeviceRepo) Upsert(_ context.Context, d *model.Device) error {
 	f.upserted = d
+	if f.devices == nil {
+		f.devices = map[string]*model.Device{}
+	}
+	if existing, ok := f.devices[d.ID]; ok {
+		d.IsActive = existing.IsActive // meniru upsert yang tidak menyentuh is_active
+	}
+	f.devices[d.ID] = d
 	return nil
 }
 
@@ -41,6 +49,28 @@ func (f *fakeDeviceRepo) FindByID(_ context.Context, id string) (*model.Device, 
 func (f *fakeDeviceRepo) ClearToken(_ context.Context, token string) error {
 	f.cleared = append(f.cleared, token)
 	return nil
+}
+
+func (f *fakeDeviceRepo) FindActiveByUser(_ context.Context, userID string) (*model.Device, error) {
+	for _, d := range f.devices {
+		if d.UserID == userID && d.IsActive && d.FCMToken != nil {
+			return d, nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (f *fakeDeviceRepo) FindLatestActive(_ context.Context, userID string) (*model.Device, error) {
+	for _, d := range f.devices {
+		if d.UserID == userID && d.IsActive {
+			return d, nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (f *fakeDeviceRepo) FindStaleDevices(_ context.Context, _ time.Time) ([]model.Device, error) {
+	return nil, nil
 }
 
 func strPtr(s string) *string { return &s }
@@ -160,7 +190,7 @@ func TestRegisterDevice(t *testing.T) {
 	if d.FCMToken != nil {
 		t.Errorf("token kosong harus jadi NULL, dapat %q", *d.FCMToken)
 	}
-	if d.AppVersion != "0.0.0" || !d.IsActive {
-		t.Errorf("default salah: app_version=%q is_active=%v", d.AppVersion, d.IsActive)
+	if d.AppVersion != "0.0.0" {
+		t.Errorf("default salah: app_version=%q", d.AppVersion)
 	}
 }

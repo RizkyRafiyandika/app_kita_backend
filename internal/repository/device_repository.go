@@ -34,11 +34,13 @@ func (r *deviceRepository) Upsert(ctx context.Context, data *model.Device) error
 			}
 		}
 
+		// is_active sengaja tidak di-update: status aktif hanya diatur login dan
+		// "Pindahkan pengingat ke HP ini" (satu perangkat aktif per akun, §12.4).
 		return tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "id"}},
 			DoUpdates: clause.AssignmentColumns([]string{
 				"user_id", "fcm_token", "app_version", "notif_enabled",
-				"exact_alarm_allowed", "is_active", "last_seen_at",
+				"exact_alarm_allowed", "last_seen_at",
 			}),
 		}).Create(data).Error
 	})

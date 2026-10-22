@@ -29,7 +29,6 @@ func (s *deviceService) Register(ctx context.Context, userID, deviceID string, r
 		AppVersion:        appVersionOrDefault(req.AppVersion),
 		NotifEnabled:      req.NotifEnabled,
 		ExactAlarmAllowed: req.ExactAlarmAllowed,
-		IsActive:          true,
 		LastSeenAt:        time.Now().UTC(),
 	}
 	// Token kosong = device terdaftar tapi belum bisa menerima push (mis. izin notifikasi ditolak).
@@ -40,7 +39,8 @@ func (s *deviceService) Register(ctx context.Context, userID, deviceID string, r
 	if err := s.repo.Upsert(ctx, &data); err != nil {
 		return nil, err
 	}
-	return &data, nil
+	// Baca ulang supaya is_active di respons adalah nilai sebenarnya, bukan nilai body.
+	return s.repo.FindByID(ctx, deviceID)
 }
 
 func appVersionOrDefault(v string) string {

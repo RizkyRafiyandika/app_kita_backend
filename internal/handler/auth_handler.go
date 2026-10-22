@@ -91,6 +91,17 @@ func (h *AuthHandler) Me(c fiber.Ctx) error {
 	})
 }
 
+// ActivateDevice: POST /devices/activate. "Pindahkan pengingat ke HP ini" (§12.4).
+func (h *AuthHandler) ActivateDevice(c fiber.Ctx) error {
+	if err := h.service.ActivateDevice(c.Context(), middleware.CurrentUser(c)); err != nil {
+		return authError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status":  "success",
+		"message": "Pengingat dipindahkan ke HP ini",
+	})
+}
+
 func (h *AuthHandler) JWKS(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "public, max-age=300")
 	return c.JSON(h.jwks)

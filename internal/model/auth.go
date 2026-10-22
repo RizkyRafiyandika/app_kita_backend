@@ -31,4 +31,7 @@ type TokenPair struct {
 type AuthResponse struct {
 	TokenPair
 	User *User `json:"user"`
+	// DeviceActive=false: akun ini sudah aktif di HP lain (§12.4). Tanyakan "Pindahkan pengingat
+	// ke HP ini?", lalu panggil POST /devices/activate kalau pengguna setuju.
+	DeviceActive bool `json:"device_active"`
 }

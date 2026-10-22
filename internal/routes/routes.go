@@ -58,6 +58,7 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 
 	devices := api.Group("/devices", requireAuth, requireActiveSession)
 	devices.Post("/", deviceHandler.Register)
+	devices.Post("/activate", authHandler.ActivateDevice) // satu perangkat aktif per akun (§12.4)
 
 	// Sync push-only dari HP Patient (§12.4, §14.9).
 	syncHandler := handler.NewSyncHandler(service.NewSyncService(repository.NewSyncRepository(db)))
