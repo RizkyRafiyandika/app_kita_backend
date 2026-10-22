@@ -53,8 +53,9 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	refreshRule := ratelimit.RuleFromWindow(15, time.Minute)
 	logoutRule := ratelimit.RuleFromWindow(10, time.Minute)
 	logoutAllRule := ratelimit.RuleFromWindow(5, time.Minute)
-	claimIPRule := ratelimit.RuleFromWindow(5, time.Minute)  // §12.2
-	claimUserRule := ratelimit.RuleFromWindow(20, time.Hour) // §12.2
+	deleteAccountRule := ratelimit.RuleFromWindow(5, 15*time.Minute) // tebakan password lewat DELETE /me
+	claimIPRule := ratelimit.RuleFromWindow(5, time.Minute)          // §12.2
+	claimUserRule := ratelimit.RuleFromWindow(20, time.Hour)         // §12.2
 
 	auth := api.Group("/auth")
 	auth.Post("/register", middleware.LimitByIP(limiter, "register", registerRule), authHandler.Register)
@@ -67,6 +68,11 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	auth.Post("/logout", requireAuth, middleware.LimitByUser(limiter, "logout", logoutRule), authHandler.Logout)
 	auth.Post("/logout-all", requireAuth, middleware.LimitByUser(limiter, "logout-all", logoutAllRule), requireActiveSession, authHandler.LogoutAll)
 	api.Get("/me", requireAuth, authHandler.Me)
+
+	// Hapus akun (§12.6): konfirmasi password + sesi aktif.
+	accountHandler := handler.NewAccountHandler(service.NewAccountService(repository.NewAccountRepository(db)))
+	api.Delete("/me", requireAuth, middleware.LimitByUser(limiter, "delete-account", deleteAccountRule),
+		requireActiveSession, accountHandler.Delete)
 
 	// Device + notifikasi FCM.
 	deviceRepo := repository.NewDeviceRepository(db)

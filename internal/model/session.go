@@ -8,6 +8,7 @@ const (
 	RevokeReplaced       = "replaced"
 	RevokeRefreshReuse   = "refresh_reuse"
 	RevokeDeviceMismatch = "device_mismatch"
+	RevokeAccountDeleted = "account_deleted"
 )
 
 type Session struct {

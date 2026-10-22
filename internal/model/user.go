@@ -13,4 +13,6 @@ type User struct {
 	// PIN step-up Penanggung Jawab (§6.4). NULL = fitur MANAGE_LIMITED nonaktif untuk user ini.
 	ManagePinHash  *string    `json:"-"`
 	ManagePinSetAt *time.Time `json:"-"`
+	// Terisi = akun dihapus (§12.6). Tidak bisa login; data dihapus permanen setelah 30 hari.
+	DeletedAt *time.Time `json:"-"`
 }

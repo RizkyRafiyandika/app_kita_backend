@@ -35,3 +35,7 @@ type AuthResponse struct {
 	// ke HP ini?", lalu panggil POST /devices/activate kalau pengguna setuju.
 	DeviceActive bool `json:"device_active"`
 }
+
+type DeleteAccountRequest struct {
+	Password string `json:"password"`
+}

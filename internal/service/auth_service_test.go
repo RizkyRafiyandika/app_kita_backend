@@ -51,7 +51,7 @@ func (f *fakeAuthRepo) CreateUser(_ context.Context, u *model.User) error {
 
 func (f *fakeAuthRepo) FindUserByEmail(_ context.Context, email string) (*model.User, error) {
 	for _, u := range f.users {
-		if u.Email == email {
+		if u.Email == email && u.DeletedAt == nil {
 			c := *u
 			return &c, nil
 		}

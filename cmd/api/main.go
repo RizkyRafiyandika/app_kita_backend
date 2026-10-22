@@ -52,6 +52,8 @@ func main() {
 	manageSvc := service.NewManageService(repository.NewManageRepository(db), repository.NewFamilyLinkRepository(db))
 	janitor := scheduler.NewJanitor(
 		scheduler.JanitorJob{Name: "expire_proposals", Run: manageSvc.ExpireOverdue},
+		scheduler.JanitorJob{Name: "purge_deleted_accounts",
+			Run: service.NewAccountService(repository.NewAccountRepository(db)).PurgeDeleted},
 	)
 	go sweeper.Start(bg, 60*time.Second)
 	go worker.Start(bg, 10*time.Second)

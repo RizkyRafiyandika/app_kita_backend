@@ -59,7 +59,8 @@ func (r *authRepository) CreateUser(ctx context.Context, user *model.User) error
 
 func (r *authRepository) FindUserByEmail(ctx context.Context, email string) (*model.User, error) {
 	var user model.User
-	if err := r.db.WithContext(ctx).First(&user, "email = ?", email).Error; err != nil {
+	// Akun yang dihapus tidak bisa login lagi (§12.6).
+	if err := r.db.WithContext(ctx).First(&user, "email = ? AND deleted_at IS NULL", email).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -67,7 +68,7 @@ func (r *authRepository) FindUserByEmail(ctx context.Context, email string) (*mo
 
 func (r *authRepository) FindUserByID(ctx context.Context, id string) (*model.User, error) {
 	var user model.User
-	if err := r.db.WithContext(ctx).First(&user, "id = ?", id).Error; err != nil {
+	if err := r.db.WithContext(ctx).First(&user, "id = ? AND deleted_at IS NULL", id).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
