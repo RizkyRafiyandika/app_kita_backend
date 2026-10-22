@@ -3,6 +3,7 @@ package repository
 import (
 	"app-kita/internal/model"
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -15,6 +16,7 @@ type DeviceRepository interface {
 	// FindLatestActive: device aktif user dengan last_seen_at terbaru, dengan atau tanpa token
 	// FCM. Dipakai layar Observer untuk keadaan kontak (§9.4).
 	FindLatestActive(ctx context.Context, userID string) (*model.Device, error)
+	FindStaleDevices(ctx context.Context, cutoff time.Time) ([]model.Device, error)
 	ClearToken(ctx context.Context, token string) error
 }
 
@@ -44,7 +46,7 @@ func (r *deviceRepository) Upsert(ctx context.Context, data *model.Device) error
 			Columns: []clause.Column{{Name: "id"}},
 			DoUpdates: clause.AssignmentColumns([]string{
 				"user_id", "fcm_token", "app_version", "notif_enabled",
-				"exact_alarm_allowed", "last_seen_at",
+				"exact_alarm_allowed", "capabilities", "last_seen_at",
 			}),
 		}).Create(data).Error
 	})
@@ -80,6 +82,19 @@ func (r *deviceRepository) FindLatestActive(ctx context.Context, userID string) 
 		return nil, err
 	}
 	return &data, nil
+}
+
+func (r *deviceRepository) FindStaleDevices(ctx context.Context, cutoff time.Time) ([]model.Device, error) {
+	var devices []model.Device
+	err := r.db.WithContext(ctx).
+		Where("is_active = true AND last_seen_at < ?", cutoff).
+		Where("user_id IN (?)",
+			r.db.Model(&model.FamilyLink{}).
+				Select("patient_id").
+				Where("status = ?", model.LinkActive),
+		).
+		Find(&devices).Error
+	return devices, err
 }
 
 func (r *deviceRepository) ClearToken(ctx context.Context, token string) error {

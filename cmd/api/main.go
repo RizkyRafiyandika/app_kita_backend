@@ -43,6 +43,7 @@ func main() {
 	defer stopBg()
 
 	limiter := config.LoadRateLimiter(bg)
+	sweeper := scheduler.NewSweeper(db)
 	worker := scheduler.NewOutboxWorker(
 		repository.NewOutboxRepository(db),
 		repository.NewDeviceRepository(db),
@@ -52,6 +53,7 @@ func main() {
 	janitor := scheduler.NewJanitor(
 		scheduler.JanitorJob{Name: "expire_proposals", Run: manageSvc.ExpireOverdue},
 	)
+	go sweeper.Start(bg, 60*time.Second)
 	go worker.Start(bg, 10*time.Second)
 	go janitor.Start(bg, 5*time.Minute)
 

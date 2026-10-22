@@ -19,7 +19,12 @@ type OccurrenceRepository interface {
 	// FindByIDs mengembalikan baris yang sudah ada untuk id-id ini, dipetakan per id.
 	FindByIDs(ctx context.Context, ids []string) (map[string]model.Occurrence, error)
 	FindByID(ctx context.Context, id string) (*model.Occurrence, error)
-	FindOverdueUnacted(ctx context.Context, asOf time.Time) ([]model.Occurrence, error)
+	// ClaimOverdue mengunci (FOR UPDATE SKIP LOCKED) sampai limit occurrence yang jendelanya
+	// sudah lewat per asOf, belum ditimbang sweeper, dan masih di dalam horizon Patient (§9.4).
+	// Wajib dipanggil di dalam transaksi.
+	ClaimOverdue(ctx context.Context, asOf time.Time, limit int) ([]model.SweepCandidate, error)
+	// MarkSwept menandai occurrence sudah ditimbang sweeper, supaya tidak dibaca ulang tiap tick.
+	MarkSwept(ctx context.Context, ids []string, now time.Time) error
 	// FindForObserver: occurrence patient dengan local_date dalam [from, to] (YYYY-MM-DD), status
 	// dari occurrence_status(), urut due_at. Baris notify_observer=false tidak ikut (§5.2).
 	FindForObserver(ctx context.Context, patientID, from, to string) ([]model.ObservedOccurrence, error)
@@ -83,16 +88,38 @@ func (r *occurrenceRepository) FindByID(ctx context.Context, id string) (*model.
 	return &data, nil
 }
 
-func (r *occurrenceRepository) FindOverdueUnacted(ctx context.Context, asOf time.Time) ([]model.Occurrence, error) {
-	var rows []model.Occurrence
-	err := r.db.WithContext(ctx).
-		Model(&model.Occurrence{}).
-		Joins("JOIN users ON users.id = occurrences.patient_id").
-		Where("occurrences.outcome = ?", model.OutcomeNone).
-		Where("occurrences.due_at + (occurrences.window_min || ' minutes')::interval < ?", asOf).
-		Where("occurrences.due_at < users.horizon_until").
-		Find(&rows).Error
+func (r *occurrenceRepository) ClaimOverdue(ctx context.Context, asOf time.Time, limit int) ([]model.SweepCandidate, error) {
+	var rows []model.SweepCandidate
+	// Kondisi outcome + swept_at sama persis dengan predikat idx_occ_sweep supaya index parsialnya
+	// terpakai; "o.due_at < asOf" adalah batas yang bisa memakai index, sedangkan due_at + jendela
+	// adalah syarat sebenarnya.
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT o.id, o.patient_id, COALESCE(u.display_name, '') AS patient_name, o.local_label,
+		       o.due_at, o.window_min, o.notify_observer,
+		       occurrence_status(o.outcome, o.delivery_state, o.due_at, o.window_min) AS status,
+		       COALESCE(? = ANY(d.capabilities), false) AS can_report
+		FROM occurrences o
+		JOIN users u ON u.id = o.patient_id
+		LEFT JOIN devices d ON d.id = o.origin_device
+		WHERE o.outcome IN ('NONE', 'SNOOZED') AND o.swept_at IS NULL
+		  AND o.due_at < ?
+		  AND o.due_at + make_interval(mins => o.window_min) < ?
+		  AND o.due_at < u.horizon_until
+		ORDER BY o.due_at
+		LIMIT ?
+		FOR UPDATE OF o SKIP LOCKED`,
+		model.CapabilityDeliveryState, asOf, asOf, limit,
+	).Scan(&rows).Error
 	return rows, err
+}
+
+func (r *occurrenceRepository) MarkSwept(ctx context.Context, ids []string, now time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&model.Occurrence{}).
+		Where("id IN ?", ids).
+		Update("swept_at", now).Error
 }
 
 func (r *occurrenceRepository) FindForObserver(ctx context.Context, patientID, from, to string) ([]model.ObservedOccurrence, error) {

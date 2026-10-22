@@ -38,9 +38,19 @@ type Occurrence struct {
 	ClientRev      int64      `gorm:"not null;default:0" json:"client_rev"`
 }
 
-type OccurrenceWithStatus struct {
-	Occurrence
-	Status string `gorm:"column:status" json:"status"`
+// SweepCandidate: occurrence yang jendelanya sudah lewat dan belum ditimbang sweeper (§12.5).
+// Status dari occurrence_status() -- satu-satunya tempat logika status (P5). CanReport = device
+// asalnya mendukung CapabilityDeliveryState (§9.4).
+type SweepCandidate struct {
+	ID             string    `gorm:"column:id"`
+	PatientID      string    `gorm:"column:patient_id"`
+	PatientName    string    `gorm:"column:patient_name"`
+	LocalLabel     string    `gorm:"column:local_label"`
+	DueAt          time.Time `gorm:"column:due_at"`
+	WindowMin      int       `gorm:"column:window_min"`
+	NotifyObserver bool      `gorm:"column:notify_observer"`
+	Status         string    `gorm:"column:status"`
+	CanReport      bool      `gorm:"column:can_report"`
 }
 
 // ObservedOccurrence: satu occurrence seperti dilihat Observer. Status dihitung oleh

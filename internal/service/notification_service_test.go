@@ -194,3 +194,25 @@ func TestRegisterDevice(t *testing.T) {
 		t.Errorf("default salah: app_version=%q", d.AppVersion)
 	}
 }
+
+func TestRegisterDevice_Capabilities(t *testing.T) {
+	repo := &fakeDeviceRepo{}
+	svc := NewDeviceService(repo)
+
+	d, err := svc.Register(context.Background(), testUserID, testDeviceID, &model.RegisterDeviceRequest{
+		Capabilities: []string{"delivery_state", "delivery_state", "canary"},
+	})
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if len(d.Capabilities) != 2 || !d.Capabilities.Contains(model.CapabilityDeliveryState) {
+		t.Fatalf("capabilities harus dedupe: %v", d.Capabilities)
+	}
+
+	for _, bad := range []string{"Delivery", "a,b", "", "{x}"} {
+		_, err := svc.Register(context.Background(), testUserID, testDeviceID, &model.RegisterDeviceRequest{Capabilities: []string{bad}})
+		if !errors.Is(err, ErrValidation) {
+			t.Fatalf("capability %q harus ditolak, dapat %v", bad, err)
+		}
+	}
+}

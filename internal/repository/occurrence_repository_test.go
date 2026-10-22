@@ -132,10 +132,10 @@ func TestOccurrenceRepository_UpsertRejectsStaleClientRev(t *testing.T) {
 	}
 }
 
-// TestOccurrenceRepository_FindOverdueUnacted adalah query inti sweeper (§12.5). 4 baris
-// disiapkan, cuma 1 yang BOLEH muncul -- membuktikan 3 syarat sekaligus: belum ditandai, sudah
-// lewat jendela, dan horizon_until Patient-nya cukup buat disimpulkan (§9.4).
-func TestOccurrenceRepository_FindOverdueUnacted(t *testing.T) {
+// TestOccurrenceRepository_ClaimOverdue adalah query inti sweeper (§12.5). Dari 6 baris, hanya 2
+// yang BOLEH muncul -- membuktikan sekaligus: belum ditandai (NONE/SNOOZED), sudah lewat jendela,
+// belum pernah ditimbang (swept_at), dan horizon_until Patient-nya cukup untuk disimpulkan (§9.4).
+func TestOccurrenceRepository_ClaimOverdue(t *testing.T) {
 	db := setupTestDB(t)
 	tx := withTx(t, db)
 	ctx := context.Background()
@@ -146,12 +146,12 @@ func TestOccurrenceRepository_FindOverdueUnacted(t *testing.T) {
 		userID, userID+"@test.local").Error; err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
-	if err := tx.Exec(`INSERT INTO devices (id, user_id, app_version, is_active, last_seen_at) VALUES (?, ?, '1.0', true, now())`,
+	if err := tx.Exec(`INSERT INTO devices (id, user_id, app_version, is_active, last_seen_at, capabilities) VALUES (?, ?, '1.0', true, now(), '{delivery_state}')`,
 		deviceID, userID).Error; err != nil {
 		t.Fatalf("seed device: %v", err)
 	}
 
-	// User kedua, horizon_until-nya BELUM nyampe due_at -- buat kasus "server belum tau jadwalnya".
+	// User kedua, horizon_until-nya BELUM nyampe due_at -- kasus "server belum tau jadwalnya".
 	userNoHorizonID := uuid.NewString()
 	if err := tx.Exec(`INSERT INTO users (id, email, password_hash, created_at, horizon_until) VALUES (?, ?, 'x', now(), now() - interval '1 day')`,
 		userNoHorizonID, userNoHorizonID+"@test.local").Error; err != nil {
@@ -164,40 +164,52 @@ func TestOccurrenceRepository_FindOverdueUnacted(t *testing.T) {
 	}
 
 	now := time.Now().Truncate(time.Second)
-	newOcc := func(due time.Time, outcome, patientID, deviceID string) *model.Occurrence {
+	newOcc := func(due time.Time, outcome, delivery, patientID, deviceID string) *model.Occurrence {
 		return &model.Occurrence{
 			ID: uuid.NewString(), PatientID: patientID, ItemID: uuid.NewString(),
 			DueAt: due, WindowMin: 120, LocalLabel: "07:00", LocalDate: model.DateOnly(due),
-			OriginDevice: deviceID, Outcome: outcome,
+			OriginDevice: deviceID, Outcome: outcome, DeliveryState: delivery,
 		}
 	}
 
 	repo := repository.NewOccurrenceRepository(tx)
 
-	overdueUnacted := newOcc(now.Add(-3*time.Hour), model.OutcomeNone, userID, deviceID)
-	overdueButTaken := newOcc(now.Add(-3*time.Hour), model.OutcomeTaken, userID, deviceID)
-	notYetDue := newOcc(now.Add(1*time.Hour), model.OutcomeNone, userID, deviceID)
-	overdueButNoHorizon := newOcc(now.Add(-3*time.Hour), model.OutcomeNone, userNoHorizonID, deviceNoHorizonID)
+	overdueUnacted := newOcc(now.Add(-3*time.Hour), model.OutcomeNone, model.DeliveryUnknown, userID, deviceID)
+	overdueSnoozed := newOcc(now.Add(-4*time.Hour), model.OutcomeSnoozed, model.DeliveryShown, userID, deviceID)
+	overdueButTaken := newOcc(now.Add(-3*time.Hour), model.OutcomeTaken, model.DeliveryShown, userID, deviceID)
+	notYetDue := newOcc(now.Add(1*time.Hour), model.OutcomeNone, model.DeliveryUnknown, userID, deviceID)
+	alreadySwept := newOcc(now.Add(-5*time.Hour), model.OutcomeNone, model.DeliveryShown, userID, deviceID)
+	overdueButNoHorizon := newOcc(now.Add(-3*time.Hour), model.OutcomeNone, model.DeliveryUnknown, userNoHorizonID, deviceNoHorizonID)
 
-	for _, o := range []*model.Occurrence{overdueUnacted, overdueButTaken, notYetDue, overdueButNoHorizon} {
+	for _, o := range []*model.Occurrence{overdueUnacted, overdueSnoozed, overdueButTaken, notYetDue, alreadySwept, overdueButNoHorizon} {
 		if _, err := repo.Upsert(ctx, o); err != nil {
 			t.Fatalf("seed occurrence %s: %v", o.ID, err)
 		}
 	}
+	if err := repo.MarkSwept(ctx, []string{alreadySwept.ID}, now); err != nil {
+		t.Fatalf("MarkSwept: %v", err)
+	}
 
-	got, err := repo.FindOverdueUnacted(ctx, now)
+	got, err := repo.ClaimOverdue(ctx, now, 100)
 	if err != nil {
-		t.Fatalf("FindOverdueUnacted: %v", err)
+		t.Fatalf("ClaimOverdue: %v", err)
 	}
 
-	if len(got) != 1 {
-		ids := make([]string, len(got))
-		for i, o := range got {
-			ids[i] = o.ID
-		}
-		t.Fatalf("mau 1 hasil, dapat %d: %v", len(got), ids)
+	byID := map[string]model.SweepCandidate{}
+	for _, c := range got {
+		byID[c.ID] = c
 	}
-	if got[0].ID != overdueUnacted.ID {
-		t.Fatalf("yang muncul harus overdueUnacted (%s), dapat %s", overdueUnacted.ID, got[0].ID)
+	if len(got) != 2 {
+		t.Fatalf("mau 2 hasil (overdueUnacted, overdueSnoozed), dapat %d: %+v", len(got), got)
+	}
+	if c := byID[overdueUnacted.ID]; c.Status != model.StatusUnreminded || !c.CanReport {
+		t.Fatalf("overdueUnacted: mau UNREMINDED + can_report, dapat %+v", c)
+	}
+	if c := byID[overdueSnoozed.ID]; c.Status != model.StatusMissed {
+		t.Fatalf("overdueSnoozed yang alarmnya tampil harus MISSED, dapat %+v", c)
+	}
+	// Urut due_at: yang paling lama jatuh tempo diproses duluan.
+	if got[0].ID != overdueSnoozed.ID {
+		t.Fatalf("urutan salah: %s duluan", got[0].ID)
 	}
 }
