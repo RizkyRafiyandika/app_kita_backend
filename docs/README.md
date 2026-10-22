@@ -16,6 +16,7 @@ Titik masuk dokumentasi backend. Satu dokumen per fitur, dan setiap dokumen ditu
 | [family-link.md](family-link.md) | Undang, klaim, setujui, level izin, cabut; layar Observer | §9.4, §12.1–12.3, §12.6, §12.7, §14.7, §14.8 | 8, 9 |
 | [manage.md](manage.md) | Penanggung Jawab: PIN step-up, proposal perubahan | §6.4, §12.3, §14.11 | 11 |
 | [canary.md](canary.md) | Alarm kenari, `/admin/reliability`, `/admin/metrics`, request id + log | §8.6, §17 | 10 |
+| [setup-checklist.md](setup-checklist.md) | **Yang masih perlu dikerjakan di luar kode**: DB dev, `.env`, Firebase Console, Android, uji di HP asli | – | 7 |
 | [code-guide.md](code-guide.md) | Referensi per function mengikuti jalannya request. **Baru mencakup auth, device, dan notifikasi** | §13.2 | – |
 
 ---
