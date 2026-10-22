@@ -1,0 +1,141 @@
+package scheduler
+
+import (
+	"app-kita/internal/model"
+	"app-kita/internal/notifier"
+	"app-kita/internal/repository"
+	"context"
+	"errors"
+	"log/slog"
+	"math"
+	"time"
+)
+
+type OutboxWorker struct {
+	outbox   repository.OutboxRepository
+	devices  repository.DeviceRepository
+	notifier notifier.Notifier
+	now      func() time.Time
+
+	batchSize   int
+	maxBackoff  time.Duration
+	maxAttempts int
+}
+
+func NewOutboxWorker(outbox repository.OutboxRepository, devices repository.DeviceRepository, n notifier.Notifier) *OutboxWorker {
+	return &OutboxWorker{
+		outbox:     outbox,
+		devices:    devices,
+		notifier:   n,
+		now:        func() time.Time { return time.Now().UTC() },
+		batchSize:  50,
+		maxBackoff: 30 * time.Minute,
+		// 12 percobaan dengan backoff 1m..30m ~ 4 jam. Kabar dosis yang lebih tua dari itu sudah
+		// basi; lebih baik berhenti daripada mengirim "obat jam 07:00" keesokan harinya.
+		maxAttempts: 12,
+	}
+}
+
+// SetNow mengganti sumber waktu (untuk test).
+func (w *OutboxWorker) SetNow(fn func() time.Time) { w.now = fn }
+
+// Tick memproses satu batch. Mengembalikan jumlah baris yang diproses (sukses maupun gagal).
+func (w *OutboxWorker) Tick(ctx context.Context) (int, error) {
+	now := w.now()
+	batch, err := w.outbox.ClaimBatch(ctx, now, w.batchSize)
+	if err != nil {
+		return 0, err
+	}
+	for i := range batch {
+		w.process(ctx, &batch[i], now)
+	}
+	return len(batch), nil
+}
+
+func (w *OutboxWorker) process(ctx context.Context, item *model.NotificationOutbox, now time.Time) {
+	device, err := w.devices.FindActiveByUser(ctx, item.TargetUserID)
+	if err != nil || device == nil || device.FCMToken == nil {
+		// Belum ada device/token aktif. Bukan kegagalan permanen -- backoff lalu coba lagi,
+		// device mungkin mendaftar belakangan.
+		w.fail(ctx, item, "tidak ada device aktif dengan fcm_token", now)
+		return
+	}
+	token := *device.FCMToken
+
+	sendErr := w.notifier.Send(ctx, token, notifier.Message{
+		Title: item.Payload.Title,
+		Body:  item.Payload.Body,
+		Data:  item.Payload.Data,
+	})
+
+	switch {
+	case sendErr == nil:
+		if err := w.outbox.MarkSent(ctx, item.ID, now); err != nil {
+			slog.Error("outbox MarkSent gagal", "id", item.ID, "err", err)
+		}
+
+	case errors.Is(sendErr, notifier.ErrTokenGone):
+		// Token mati: hapus dari device supaya tidak dipakai lagi, lalu tandai terkirim --
+		// tidak ada gunanya retry ke token yang sudah pasti mati.
+		if err := w.devices.ClearToken(ctx, token); err != nil {
+			slog.Error("outbox ClearToken gagal", "err", err)
+		}
+		if err := w.outbox.MarkSent(ctx, item.ID, now); err != nil {
+			slog.Error("outbox MarkSent (token gone) gagal", "id", item.ID, "err", err)
+		}
+		slog.Info("outbox: token mati dihapus", "target", item.TargetUserID)
+
+	default:
+		// ErrInvalidArgument atau error jaringan sementara: backoff, coba lagi nanti.
+		w.fail(ctx, item, sendErr.Error(), now)
+	}
+}
+
+func (w *OutboxWorker) fail(ctx context.Context, item *model.NotificationOutbox, msg string, now time.Time) {
+	if item.Attempts+1 >= w.maxAttempts {
+		if err := w.outbox.MarkAbandoned(ctx, item.ID, msg, now); err != nil {
+			slog.Error("outbox MarkAbandoned gagal", "id", item.ID, "err", err)
+		}
+		slog.Warn("outbox: notifikasi dihentikan setelah batas percobaan",
+			"id", item.ID, "target", item.TargetUserID, "attempts", item.Attempts+1, "err", msg)
+		return
+	}
+	next := now.Add(w.backoff(item.Attempts))
+	if err := w.outbox.MarkFailed(ctx, item.ID, msg, next); err != nil {
+		slog.Error("outbox MarkFailed gagal", "id", item.ID, "err", err)
+	}
+}
+
+// backoff eksponensial: 1m, 2m, 4m, ... dibatasi maxBackoff. attempts adalah jumlah kegagalan
+// SEBELUM percobaan ini.
+func (w *OutboxWorker) backoff(attempts int) time.Duration {
+	if attempts < 0 {
+		attempts = 0
+	}
+	d := time.Minute * time.Duration(math.Pow(2, float64(attempts)))
+	if d <= 0 || d > w.maxBackoff {
+		return w.maxBackoff
+	}
+	return d
+}
+
+func (w *OutboxWorker) Start(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			n, err := w.Tick(ctx)
+			if err != nil {
+				slog.Error("outbox worker tick gagal", "err", err)
+				continue
+			}
+			if n > 0 {
+				slog.Info("outbox worker memproses batch", "jumlah", n)
+			}
+		}
+	}
+}

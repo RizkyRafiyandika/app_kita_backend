@@ -8,11 +8,14 @@ import (
 	"app-kita/internal/config"
 	"app-kita/internal/middleware"
 	"app-kita/internal/notifier"
+	"app-kita/internal/repository"
 	"app-kita/internal/routes"
+	"app-kita/internal/scheduler"
 	"context"
 	"log"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -34,7 +37,17 @@ func main() {
 
 	notif := notifier.NewFCM(config.InitFirebase())
 	jwtCfg := config.LoadJWT()
-	limiter := config.LoadRateLimiter(context.Background())
+
+	bg, stopBg := context.WithCancel(context.Background())
+	defer stopBg()
+
+	limiter := config.LoadRateLimiter(bg)
+	worker := scheduler.NewOutboxWorker(
+		repository.NewOutboxRepository(db),
+		repository.NewDeviceRepository(db),
+		notif,
+	)
+	go worker.Start(bg, 10*time.Second)
 
 	routes.SetupRoutes(app, db, notif, jwtCfg, limiter)
 	port := os.Getenv("PORT")

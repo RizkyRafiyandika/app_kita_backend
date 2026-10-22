@@ -11,6 +11,7 @@ import (
 type DeviceRepository interface {
 	Upsert(ctx context.Context, data *model.Device) error
 	FindByID(ctx context.Context, id string) (*model.Device, error)
+	FindActiveByUser(ctx context.Context, userID string) (*model.Device, error)
 	ClearToken(ctx context.Context, token string) error
 }
 
@@ -49,6 +50,18 @@ func (r *deviceRepository) Upsert(ctx context.Context, data *model.Device) error
 func (r *deviceRepository) FindByID(ctx context.Context, id string) (*model.Device, error) {
 	var data model.Device
 	if err := r.db.WithContext(ctx).First(&data, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &data, nil
+}
+
+func (r *deviceRepository) FindActiveByUser(ctx context.Context, userID string) (*model.Device, error) {
+	var data model.Device
+	err := r.db.WithContext(ctx).
+		Where("user_id = ? AND is_active = true AND fcm_token IS NOT NULL", userID).
+		Order("last_seen_at DESC").
+		First(&data).Error
+	if err != nil {
 		return nil, err
 	}
 	return &data, nil
