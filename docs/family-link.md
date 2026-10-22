@@ -269,7 +269,10 @@ GET /api/v1/observed/01a0e77c-.../today
 }
 ```
 
-- `status`: `PENDING`, `TAKEN`, `SKIPPED`, `MISSED`, atau `UNREMINDED`, dari `occurrence_status()`.
+- `status`: `PENDING`, `TAKEN`, `SKIPPED`, `MISSED`, `UNREMINDED`, atau `NO_REPORT`, dari
+  `reported_status()`. `NO_REPORT` = jendela sudah tutup tapi HP Patient belum sync sejak itu, jadi
+  server **belum tahu**; begitu HP sync, status berubah ke status sebenarnya
+  ([notification.md §1.3](notification.md#13-data-segar-minta-sync-kabar-susulan-p2)).
 - `item_id` dan `public_label` tidak ada untuk `VIEW_BASIC`.
 - Dosis dengan `notify_observer: false` tidak ditampilkan.
 - `date_source`: `query`, `inferred`, atau `utc_fallback` (lihat §1.5).
@@ -288,10 +291,10 @@ GET /api/v1/observed/01a0e77c-.../history?days=30
     "permission_level": "VIEW_FULL",
     "from": "2026-09-15",
     "to": "2026-10-14",
-    "totals": { "taken": 52, "skipped": 1, "missed": 3, "unreminded": 2, "pending": 1 },
+    "totals": { "taken": 52, "skipped": 1, "missed": 3, "unreminded": 2, "no_report": 0, "pending": 1 },
     "adherence": 0.9286,
     "days": [
-      { "date": "2026-09-15", "counts": { "taken": 2, "skipped": 0, "missed": 0, "unreminded": 1, "pending": 0 },
+      { "date": "2026-09-15", "counts": { "taken": 2, "skipped": 0, "missed": 0, "unreminded": 1, "no_report": 0, "pending": 0 },
         "adherence": 1, "items": [ ... ] }
     ],
     "contact": { ... }
@@ -302,8 +305,8 @@ GET /api/v1/observed/01a0e77c-.../history?days=30
 - Rentang berakhir di "hari ini" menurut Patient. `days` maksimal 7 untuk `VIEW_BASIC` dan 90
   untuk level di atasnya; nilai lebih besar dipotong.
 - Satu entri per hari, termasuk hari tanpa dosis.
-- `adherence = TAKEN / (TAKEN + SKIPPED + MISSED)`, rumus yang dikunci §8.5. `UNREMINDED` keluar
-  dari penyebut dan dilaporkan terpisah. `null` kalau penyebutnya nol.
+- `adherence = TAKEN / (TAKEN + SKIPPED + MISSED)`, rumus yang dikunci §8.5. `UNREMINDED` dan
+  `NO_REPORT` keluar dari penyebut dan dilaporkan terpisah. `null` kalau penyebutnya nol.
 - `items` per hari hanya untuk `VIEW_FULL` ke atas.
 
 ### 4.7 Kode error
@@ -346,6 +349,8 @@ GET /api/v1/observed/01a0e77c-.../history?days=30
 4. Layar wajib menampilkan catatan permanen "Ditandai sendiri oleh Ibu di aplikasi" dan tidak
    pernah kosong tanpa kalimat: pakai `contact.state` dan `schedule_covers_date` (§1.6).
 5. Tampilan `UNREMINDED` harus berbeda dari `MISSED`, dan tidak berbentuk tuduhan (§16.1).
+6. `NO_REPORT` tampil netral ("Belum ada kabar"), bukan merah, dengan `contact.last_sync_at` sebagai
+   keterangan ("terakhir tersambung 06.55").
 
 ---
 

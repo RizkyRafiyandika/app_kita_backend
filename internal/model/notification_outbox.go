@@ -20,8 +20,30 @@ type NotificationOutbox struct {
 
 func (NotificationOutbox) TableName() string { return "notification_outbox" }
 
+// Nilai data.type untuk notifikasi yang ditulis sweeper, selain status dosis (MISSED,
+// UNREMINDED) dan ContactLost.
+const (
+	// NotifNoReport ke Observer: jendela tutup, HP belum mengirim kabar. Bukan tuduhan (§9.4).
+	NotifNoReport = StatusNoReport
+	// NotifLateReport ke Observer: kabar susulan setelah NO_REPORT, data.status berisi status
+	// sebenarnya (TAKEN, SKIPPED, MISSED, atau UNREMINDED).
+	NotifLateReport = "LATE_REPORT"
+	// NotifSyncRequest ke HP Patient: data message tanpa tampilan, minta app sync sekarang.
+	NotifSyncRequest = "sync_request"
+)
+
+// NotifPayload: Title dan Body kosong = data message (tidak tampil di HP, hanya membangunkan
+// app). TTLSeconds > 0 = notifikasi tidak berguna lagi setelah itu: FCM membuangnya kalau HP
+// tidak terjangkau, dan worker berhenti mencoba.
 type NotifPayload struct {
-	Title string            `json:"title"`
-	Body  string            `json:"body"`
-	Data  map[string]string `json:"data,omitempty"`
+	Title      string            `json:"title"`
+	Body       string            `json:"body"`
+	Data       map[string]string `json:"data,omitempty"`
+	TTLSeconds int               `json:"ttl_seconds,omitempty"`
+}
+
+// Expired: TTL notifikasi ini sudah lewat dihitung dari saat ditulis.
+func (o *NotificationOutbox) Expired(now time.Time) bool {
+	ttl := o.Payload.TTLSeconds
+	return ttl > 0 && !now.Before(o.CreatedAt.Add(time.Duration(ttl)*time.Second))
 }

@@ -131,8 +131,8 @@ X-Admin-Key: <ADMIN_API_KEY>
   "status": "success",
   "data": {
     "since": "2026-10-07T10:00:00Z",
-    "doses": { "closed": 420, "unreminded": 9, "unreminded_percent": 2.14 },
-    "observer_alerts": { "total": 31, "unreminded": 9, "unreminded_percent": 29.03,
+    "doses": { "closed": 420, "unreminded": 9, "no_report": 6, "unreminded_percent": 2.17 },
+    "observer_alerts": { "total": 31, "unreminded": 9, "unreminded_percent": 29.03, "no_report": 4,
                          "delay_p50_sec": 74, "delay_p95_sec": 410 },
     "proposals": { "total": 12, "confirmed_within_48h": 11, "confirmed_percent": 91.67 }
   }
@@ -141,8 +141,10 @@ X-Admin-Key: <ADMIN_API_KEY>
 
 | Angka | Metrik §17 | Target | Cara hitung |
 |---|---|---|---|
-| `doses.unreminded_percent` | % dosis UNREMINDED | < 5% | dari dosis yang jendelanya sudah tutup dalam periode |
-| `observer_alerts.delay_p50_sec` / `p95` | delay notifikasi missed ke Observer | < 15 menit | `sent_at − (due_at + window_min)` untuk alert MISSED/UNREMINDED yang terkirim |
+| `doses.unreminded_percent` | % dosis UNREMINDED | < 5% | dari dosis yang jendelanya sudah tutup dalam periode dan statusnya sudah diketahui (`closed − no_report`). Status dari `reported_status()`: dosis yang datanya belum naik bukan bukti pengingat gagal |
+| `doses.no_report` | dosis yang HP-nya belum mengirim kabar sejak jendela tutup | — | kalau tinggi, banyak HP Patient offline atau tidak menjawab `sync_request` |
+| `observer_alerts.delay_p50_sec` / `p95` | delay kabar pertama ke Observer | < 15 menit | `sent_at − (due_at + window_min)` untuk kabar pertama yang terkirim: MISSED, UNREMINDED, NO_REPORT. Kabar susulan (`LATE_REPORT`) tidak dihitung |
+| `observer_alerts.no_report` | kabar "belum ada kabar" ke Observer | turun | |
 | `observer_alerts.unreminded_percent` | % alert Observer bertipe UNREMINDED | turun | |
 | `proposals.confirmed_percent` | % proposal dikonfirmasi dalam 48 jam | > 80% | `applied`/`rejected` ≤ 48 jam dibagi `applied` + `rejected` + `expired`; `cancelled` (revoke) tidak dihitung |
 

@@ -53,6 +53,15 @@ func (w *OutboxWorker) Tick(ctx context.Context) (int, error) {
 }
 
 func (w *OutboxWorker) process(ctx context.Context, item *model.NotificationOutbox, now time.Time) {
+	// Notifikasi ber-TTL (mis. sync_request) tidak berguna lagi setelah lewat: sweeper sudah
+	// mengambil keputusan tanpa jawabannya. Berhenti, jangan kirim terlambat.
+	if item.Expired(now) {
+		if err := w.outbox.MarkAbandoned(ctx, item.ID, "kedaluwarsa sebelum terkirim", now); err != nil {
+			slog.Error("outbox MarkAbandoned (kedaluwarsa) gagal", "id", item.ID, "err", err)
+		}
+		return
+	}
+
 	device, err := w.devices.FindActiveByUser(ctx, item.TargetUserID)
 	if err != nil || device == nil || device.FCMToken == nil {
 		// Belum ada device/token aktif. Bukan kegagalan permanen -- backoff lalu coba lagi,
@@ -66,6 +75,7 @@ func (w *OutboxWorker) process(ctx context.Context, item *model.NotificationOutb
 		Title: item.Payload.Title,
 		Body:  item.Payload.Body,
 		Data:  item.Payload.Data,
+		TTL:   remainingTTL(item, now),
 	})
 
 	switch {
@@ -104,6 +114,19 @@ func (w *OutboxWorker) fail(ctx context.Context, item *model.NotificationOutbox,
 	if err := w.outbox.MarkFailed(ctx, item.ID, msg, next); err != nil {
 		slog.Error("outbox MarkFailed gagal", "id", item.ID, "err", err)
 	}
+}
+
+// remainingTTL: sisa umur notifikasi ber-TTL, supaya FCM juga membuangnya tepat waktu walau
+// pengirimannya sempat di-retry. 0 = tanpa TTL.
+func remainingTTL(item *model.NotificationOutbox, now time.Time) time.Duration {
+	if item.Payload.TTLSeconds <= 0 {
+		return 0
+	}
+	left := item.CreatedAt.Add(time.Duration(item.Payload.TTLSeconds) * time.Second).Sub(now)
+	if left < time.Second {
+		return time.Second
+	}
+	return left
 }
 
 // backoff eksponensial: 1m, 2m, 4m, ... dibatasi maxBackoff. attempts adalah jumlah kegagalan

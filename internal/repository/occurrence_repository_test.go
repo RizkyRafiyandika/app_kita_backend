@@ -142,7 +142,9 @@ func TestOccurrenceRepository_ClaimOverdue(t *testing.T) {
 
 	userID := uuid.NewString()
 	deviceID := uuid.NewString()
-	if err := tx.Exec(`INSERT INTO users (id, email, password_hash, created_at, horizon_until) VALUES (?, ?, 'x', now(), now() + interval '7 days')`,
+	// last_sync_at = now(): HP sudah mengirim kabar sesudah semua jendela di bawah tutup, jadi
+	// statusnya boleh disimpulkan (bukan NO_REPORT).
+	if err := tx.Exec(`INSERT INTO users (id, email, password_hash, created_at, horizon_until, last_sync_at) VALUES (?, ?, 'x', now(), now() + interval '7 days', now())`,
 		userID, userID+"@test.local").Error; err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
@@ -179,15 +181,19 @@ func TestOccurrenceRepository_ClaimOverdue(t *testing.T) {
 	overdueButTaken := newOcc(now.Add(-3*time.Hour), model.OutcomeTaken, model.DeliveryShown, userID, deviceID)
 	notYetDue := newOcc(now.Add(1*time.Hour), model.OutcomeNone, model.DeliveryUnknown, userID, deviceID)
 	alreadySwept := newOcc(now.Add(-5*time.Hour), model.OutcomeNone, model.DeliveryShown, userID, deviceID)
+	alreadyNoReport := newOcc(now.Add(-6*time.Hour), model.OutcomeNone, model.DeliveryShown, userID, deviceID)
 	overdueButNoHorizon := newOcc(now.Add(-3*time.Hour), model.OutcomeNone, model.DeliveryUnknown, userNoHorizonID, deviceNoHorizonID)
 
-	for _, o := range []*model.Occurrence{overdueUnacted, overdueSnoozed, overdueButTaken, notYetDue, alreadySwept, overdueButNoHorizon} {
+	for _, o := range []*model.Occurrence{overdueUnacted, overdueSnoozed, overdueButTaken, notYetDue, alreadySwept, alreadyNoReport, overdueButNoHorizon} {
 		if _, err := repo.Upsert(ctx, o); err != nil {
 			t.Fatalf("seed occurrence %s: %v", o.ID, err)
 		}
 	}
 	if err := repo.MarkSwept(ctx, []string{alreadySwept.ID}, now); err != nil {
 		t.Fatalf("MarkSwept: %v", err)
+	}
+	if err := repo.MarkNoReport(ctx, []string{alreadyNoReport.ID}, now); err != nil {
+		t.Fatalf("MarkNoReport: %v", err)
 	}
 
 	got, err := repo.ClaimOverdue(ctx, now, 100)
@@ -211,5 +217,14 @@ func TestOccurrenceRepository_ClaimOverdue(t *testing.T) {
 	// Urut due_at: yang paling lama jatuh tempo diproses duluan.
 	if got[0].ID != overdueSnoozed.ID {
 		t.Fatalf("urutan salah: %s duluan", got[0].ID)
+	}
+
+	// Yang sudah dikabarkan NO_REPORT tidak ikut ClaimOverdue, tapi menunggu di ClaimAwaitingReport.
+	awaiting, err := repo.ClaimAwaitingReport(ctx, 100)
+	if err != nil {
+		t.Fatalf("ClaimAwaitingReport: %v", err)
+	}
+	if len(awaiting) != 1 || awaiting[0].ID != alreadyNoReport.ID || awaiting[0].Status != model.StatusMissed {
+		t.Fatalf("awaiting mau [alreadyNoReport MISSED], dapat %+v", awaiting)
 	}
 }

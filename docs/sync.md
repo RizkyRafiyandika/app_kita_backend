@@ -119,6 +119,7 @@ users          + horizon_until, last_sync_at
 | `UNIQUE (patient_id, item_id, due_at)` | Satu slot jadwal = satu baris; juga kunci konflik upsert |
 | `idx_occ_sweep` | Index parsial untuk sweeper ([notification.md](notification.md#4-sweeper)) |
 | `occurrence_status()` STABLE | Satu-satunya tempat logika status di server |
+| `reported_status()` STABLE (00019) | `occurrence_status()` + kesegaran data: `NO_REPORT` selama HP belum sync sejak jendela tutup. Dipakai sweeper, layar Observer, dan metrik ([notification.md §1.3](notification.md#13-data-segar-minta-sync-kabar-susulan-p2)) |
 | `users.horizon_until` | Sampai kapan klien sudah menaikkan jadwal. Sweeper tidak menyimpulkan apa pun di luar horizon ini (§9.4) |
 
 ---
@@ -257,9 +258,13 @@ Contoh per objek ada di [contracts/golden/](../contracts/golden/). Berkas itu di
 
 ## 5. Panduan klien Android
 
-1. **Pemicu** (§14.9): perubahan lokal, app dibuka, WorkManager setiap 4 jam, jaringan pulih.
+1. **Pemicu** (§14.9): perubahan lokal, app dibuka, WorkManager setiap 4 jam, jaringan pulih,
+   dan FCM data message `sync_request` (lihat butir 10).
 2. **Kumpulkan** item dan occurrence yang `syncedAt == null` atau `clientRev` berubah sejak sync
-   terakhir. Item dan occurrence boleh dalam satu batch; urutannya tidak penting.
+   terakhir. Item dan occurrence boleh dalam satu batch. Kalau batch harus dipecah, kirim
+   occurrence **terbaru lebih dulu** (urut `due_at` menurun): server menganggap data segar sejak
+   request pertama diterima, jadi dosis hari ini tidak boleh tertinggal di request berikutnya
+   ([notification.md §4.3](notification.md#43-batasan-yang-diketahui)).
 3. **Respons 200:**
    - id di luar `rejected` → set `syncedAt`.
    - id di `rejected` → server tidak menulisnya. Untuk penulis tunggal, ini hampir selalu berarti
@@ -277,6 +282,15 @@ Contoh per objek ada di [contracts/golden/](../contracts/golden/). Berkas itu di
    Tanpa itu, server masih memegang slot lama dan akan mengabarkan keluarga bahwa dosis "terlewat".
    Occurrence yang sudah lewat tidak boleh diubah (§6.4).
 9. **Jangan kirim** nama obat, dosis, catatan, foto, atau stok (P4).
+10. **`sync_request`** (FCM data message, `data.type = "sync_request"`, tidak tampil): server
+    meminta bukti data segar karena jendela dosis baru tutup dan HP belum sync sejak itu.
+    - Di `onMessageReceived`, jadwalkan `OneTimeWorkRequest` **expedited** yang langsung
+      `POST /sync`. Jangan tampilkan notifikasi.
+    - Kirim walau tidak ada perubahan lokal: `{"horizon_until": ..., "items": [], "occurrences": []}`
+      sah dan memperbarui `last_sync_at`. Tanpa jawaban dalam 10 menit, keluarga menerima "belum
+      ada kabar" (`NO_REPORT`) untuk dosis itu.
+    - Pesan punya TTL 10 menit; kalau HP baru online sesudahnya, pemicu "jaringan pulih" yang
+      mengirim datanya, dan keluarga menerima kabar susulan.
 
 ---
 

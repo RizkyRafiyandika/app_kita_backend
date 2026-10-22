@@ -78,10 +78,12 @@ func (f *fakeDevices) FindStaleDevices(ctx context.Context, cutoff time.Time) ([
 type fakeNotifier struct {
 	err  error
 	sent int
+	last notifier.Message
 }
 
 func (f *fakeNotifier) Send(ctx context.Context, token string, msg notifier.Message) error {
 	f.sent++
+	f.last = msg
 	return f.err
 }
 
@@ -194,5 +196,52 @@ func TestOutboxWorker_GivesUpAfterMaxAttempts(t *testing.T) {
 	}
 	if len(ob.abandoned) != 1 || len(ob.failed) != 0 {
 		t.Fatalf("percobaan ke-12 harus abandoned, bukan dijadwalkan ulang: abandoned=%v failed=%v", ob.abandoned, ob.failed)
+	}
+}
+
+func syncRequestItem(createdAt time.Time) []model.NotificationOutbox {
+	return []model.NotificationOutbox{{
+		ID:           "o1",
+		TargetUserID: "patient",
+		DedupeKey:    "sync_request:patient:202610220900",
+		Payload: model.NotifPayload{
+			Data:       map[string]string{"type": model.NotifSyncRequest},
+			TTLSeconds: 600,
+		},
+		CreatedAt: createdAt,
+	}}
+}
+
+// sync_request yang sudah lewat TTL tidak dikirim: sweeper sudah memutuskan tanpa jawabannya.
+func TestOutboxWorker_ExpiredItem_AbandonedWithoutSending(t *testing.T) {
+	now := time.Unix(1_000_000, 0).UTC()
+	ob := &fakeOutbox{claim: syncRequestItem(now.Add(-11 * time.Minute))}
+	nt := &fakeNotifier{}
+
+	if _, err := newWorker(ob, &fakeDevices{token: "tok"}, nt).Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if nt.sent != 0 {
+		t.Fatalf("notifikasi kedaluwarsa tidak boleh dikirim, terkirim %d", nt.sent)
+	}
+	if len(ob.abandoned) != 1 || len(ob.sent) != 0 {
+		t.Fatalf("mau abandoned, dapat abandoned=%v sent=%v", ob.abandoned, ob.sent)
+	}
+}
+
+// TTL yang diteruskan ke FCM adalah sisa umurnya, dan pesan tanpa judul/isi adalah data message.
+func TestOutboxWorker_SyncRequest_SentAsDataMessageWithRemainingTTL(t *testing.T) {
+	now := time.Unix(1_000_000, 0).UTC()
+	ob := &fakeOutbox{claim: syncRequestItem(now.Add(-4 * time.Minute))}
+	nt := &fakeNotifier{}
+
+	if _, err := newWorker(ob, &fakeDevices{token: "tok"}, nt).Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if nt.sent != 1 || len(ob.sent) != 1 {
+		t.Fatalf("mau terkirim sekali, dapat sent=%d marked=%v", nt.sent, ob.sent)
+	}
+	if !nt.last.DataOnly() || nt.last.TTL != 6*time.Minute || nt.last.Data["type"] != model.NotifSyncRequest {
+		t.Fatalf("pesan salah: %+v", nt.last)
 	}
 }

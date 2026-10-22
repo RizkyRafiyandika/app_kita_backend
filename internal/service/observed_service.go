@@ -69,11 +69,14 @@ type StatusCounts struct {
 	Skipped    int `json:"skipped"`
 	Missed     int `json:"missed"`
 	Unreminded int `json:"unreminded"`
-	Pending    int `json:"pending"`
+	// NoReport: jendela tutup tapi HP belum mengirim kabar sejak itu -- statusnya belum diketahui.
+	NoReport int `json:"no_report"`
+	Pending  int `json:"pending"`
 }
 
 // Adherence mengikuti rumus yang dikunci di §8.5: TAKEN / (TAKEN + SKIPPED + MISSED).
-// UNREMINDED keluar dari penyebut dan dilaporkan terpisah. nil kalau penyebutnya nol.
+// UNREMINDED dan NO_REPORT keluar dari penyebut dan dilaporkan terpisah: yang pertama kegagalan
+// aplikasi, yang kedua belum diketahui. nil kalau penyebutnya nol.
 func (c StatusCounts) Adherence() *float64 {
 	denom := c.Taken + c.Skipped + c.Missed
 	if denom == 0 {
@@ -93,6 +96,8 @@ func (c *StatusCounts) add(status string) {
 		c.Missed++
 	case model.StatusUnreminded:
 		c.Unreminded++
+	case model.StatusNoReport:
+		c.NoReport++
 	default:
 		c.Pending++
 	}

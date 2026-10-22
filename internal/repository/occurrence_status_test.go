@@ -44,3 +44,43 @@ func TestOccurrenceStatus_EveryBranch(t *testing.T) {
 		})
 	}
 }
+
+// reported_status() menurunkan MISSED/UNREMINDED menjadi NO_REPORT selama HP belum sync sejak
+// jendela tutup (P2: jangan menyimpulkan dari data basi). Status lain tidak tersentuh.
+func TestReportedStatus_EveryBranch(t *testing.T) {
+	db := testdb.Open(t)
+	now := time.Now().UTC()
+	due := now.Add(-3 * time.Hour)       // jendela 120 menit tutup 1 jam lalu
+	closed := due.Add(120 * time.Minute) // saat jendela tutup
+	fresh := closed.Add(time.Minute)     // sync sesudah jendela tutup
+	stale := closed.Add(-time.Minute)    // sync terakhir sebelum jendela tutup
+
+	cases := []struct {
+		name, outcome, delivery string
+		due                     time.Time
+		lastSync                *time.Time
+		want                    string
+	}{
+		{"MISSED, data segar", "NONE", "SHOWN", due, &fresh, "MISSED"},
+		{"MISSED, data basi", "NONE", "SHOWN", due, &stale, "NO_REPORT"},
+		{"MISSED, belum pernah sync", "NONE", "SHOWN", due, nil, "NO_REPORT"},
+		{"UNREMINDED, data segar", "NONE", "UNKNOWN", due, &fresh, "UNREMINDED"},
+		{"UNREMINDED, data basi", "NONE", "UNKNOWN", due, &stale, "NO_REPORT"},
+		{"sync tepat saat jendela tutup sudah segar", "NONE", "SHOWN", due, &closed, "MISSED"},
+		{"TAKEN tetap TAKEN walau basi", "TAKEN", "SHOWN", due, &stale, "TAKEN"},
+		{"SKIPPED tetap SKIPPED walau basi", "SKIPPED", "SHOWN", due, nil, "SKIPPED"},
+		{"PENDING tetap PENDING", "NONE", "UNKNOWN", now.Add(time.Hour), nil, "PENDING"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			if err := db.Raw(`SELECT reported_status(?, ?, ?, 120, ?)`, tc.outcome, tc.delivery, tc.due, tc.lastSync).
+				Scan(&got).Error; err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("reported_status = %s, mau %s", got, tc.want)
+			}
+		})
+	}
+}

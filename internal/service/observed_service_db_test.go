@@ -232,3 +232,38 @@ func TestObservedDB_History_CountsAndLevelCap(t *testing.T) {
 		t.Fatalf("VIEW_FULL: 30 hari dengan rincian kemarin, dapat %d hari err=%v", len(full.Days), err)
 	}
 }
+
+// HP Patient belum sync sejak jendela dosis kemarin tutup: yang belum ditandai tampil NO_REPORT
+// ("belum ada kabar"), bukan MISSED/UNREMINDED, dan keluar dari penyebut adherence.
+func TestObservedDB_StaleData_ShowsNoReport(t *testing.T) {
+	ctx := context.Background()
+	f := newObservedFixture(t, model.LevelViewFull)
+
+	yesterdayNoon, _ := time.Parse("2006-01-02 15:04", f.yesterdayLocal+" 12:00")
+	base := yesterdayNoon.Add(-localShift)
+	seedLocalOcc(t, f.tx, f.patient, f.device, f.item, base, model.OutcomeTaken, model.DeliveryShown, true)
+	seedLocalOcc(t, f.tx, f.patient, f.device, f.item, base.Add(-time.Hour), model.OutcomeNone, model.DeliveryShown, true)
+	seedLocalOcc(t, f.tx, f.patient, f.device, f.item, base.Add(-2*time.Hour), model.OutcomeNone, model.DeliveryUnknown, true)
+	// Sync terakhir sebelum dosis pertama jatuh tempo.
+	f.tx.Exec(`UPDATE users SET last_sync_at = ? WHERE id = ?`, base.Add(-3*time.Hour), f.patient)
+
+	got, err := f.svc.History(ctx, f.observer, f.patient, 30)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	if got.Totals.Taken != 1 || got.Totals.NoReport != 2 || got.Totals.Missed != 0 || got.Totals.Unreminded != 0 {
+		t.Fatalf("data basi harus NO_REPORT, dapat %+v", got.Totals)
+	}
+	if got.Adherence == nil || *got.Adherence != 1 {
+		t.Fatalf("adherence hanya dari yang diketahui: 1/1, dapat %v", got.Adherence)
+	}
+	statuses := map[string]int{}
+	for _, d := range got.Days {
+		for _, it := range d.Items {
+			statuses[it.Status]++
+		}
+	}
+	if statuses[model.StatusNoReport] != 2 || statuses[model.StatusTaken] != 1 {
+		t.Fatalf("status per item salah: %v", statuses)
+	}
+}

@@ -17,11 +17,13 @@ func setupTestDB(t *testing.T) *gorm.DB {
 	return testdb.Open(t)
 }
 
+// seedUser membuat user yang HP-nya baru saja sync (last_sync_at = now): data dosis yang sudah
+// tutup dianggap segar, jadi sweeper boleh menyimpulkan. Pakai markStale untuk kasus HP offline.
 func seedUser(t *testing.T, db *gorm.DB, horizonDays int) string {
 	t.Helper()
 	id := uuid.NewString()
-	if err := db.Exec(`INSERT INTO users (id, email, password_hash, created_at, horizon_until)
-		VALUES (?, ?, 'x', now(), now() + make_interval(days => ?))`,
+	if err := db.Exec(`INSERT INTO users (id, email, password_hash, created_at, horizon_until, last_sync_at)
+		VALUES (?, ?, 'x', now(), now() + make_interval(days => ?), now())`,
 		id, id+"@test.local", horizonDays).Error; err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
@@ -47,8 +49,12 @@ func seedOverdueOcc(t *testing.T, db *gorm.DB, patientID, deviceID, deliveryStat
 
 func seedOcc(t *testing.T, db *gorm.DB, patientID, deviceID, deliveryState, outcome string, age time.Duration, notify bool) string {
 	t.Helper()
+	return seedOccAt(t, db, patientID, deviceID, deliveryState, outcome, time.Now().UTC().Add(-age), notify)
+}
+
+func seedOccAt(t *testing.T, db *gorm.DB, patientID, deviceID, deliveryState, outcome string, due time.Time, notify bool) string {
+	t.Helper()
 	occID := uuid.NewString()
-	due := time.Now().UTC().Add(-age)
 	var firedAt *time.Time
 	if deliveryState == model.DeliveryShown {
 		firedAt = &due
@@ -76,6 +82,55 @@ func sweptAt(t *testing.T, db *gorm.DB, occID string) *time.Time {
 		t.Fatalf("baca swept_at: %v", err)
 	}
 	return swept.SweptAt
+}
+
+// markStale: sync terakhir HP Patient 2 jam lalu, sebelum jendela dosis 3 jam lalu tutup.
+func markStale(t *testing.T, db *gorm.DB, userID string) {
+	t.Helper()
+	if err := db.Exec(`UPDATE users SET last_sync_at = now() - interval '2 hours' WHERE id = ?`, userID).Error; err != nil {
+		t.Fatalf("mark stale: %v", err)
+	}
+}
+
+// markSynced: HP Patient baru saja sync (mis. menjawab sync_request).
+func markSynced(t *testing.T, db *gorm.DB, userID string) {
+	t.Helper()
+	if err := db.Exec(`UPDATE users SET last_sync_at = now() WHERE id = ?`, userID).Error; err != nil {
+		t.Fatalf("mark synced: %v", err)
+	}
+}
+
+type occStamps struct {
+	SweptAt         *time.Time
+	SyncRequestedAt *time.Time
+	NoReportAt      *time.Time
+}
+
+func stamps(t *testing.T, db *gorm.DB, occID string) occStamps {
+	t.Helper()
+	var s occStamps
+	if err := db.Raw(`SELECT swept_at, sync_requested_at, no_report_at FROM occurrences WHERE id = ?`, occID).
+		Scan(&s).Error; err != nil {
+		t.Fatalf("baca stempel occurrence: %v", err)
+	}
+	return s
+}
+
+func syncRequests(t *testing.T, db *gorm.DB, patientID string) []model.NotificationOutbox {
+	t.Helper()
+	var rows []model.NotificationOutbox
+	if err := db.Where("target_user_id = ? AND payload->'data'->>'type' = ?", patientID, model.NotifSyncRequest).
+		Find(&rows).Error; err != nil {
+		t.Fatalf("baca sync_request: %v", err)
+	}
+	return rows
+}
+
+func tick(t *testing.T, sw *scheduler.Sweeper) {
+	t.Helper()
+	if _, err := sw.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
 }
 
 // seedActiveLink membuat relasi aktif patient<-observer.
@@ -160,7 +215,8 @@ func TestSweeper_Overdue_NoObserver_NoOutbox(t *testing.T) {
 	db := setupTestDB(t)
 	patient := seedUser(t, db, 7)
 	dev := seedDevice(t, db, patient, time.Now())
-	seedOverdueOcc(t, db, patient, dev, model.DeliveryShown)
+	occID := seedOverdueOcc(t, db, patient, dev, model.DeliveryShown)
+	markStale(t, db, patient) // data basi pun: tidak ada yang perlu dikabari, HP tidak dibangunkan
 	// tidak ada seedActiveLink -> tidak ada observer
 	t.Cleanup(func() { cleanupUsers(t, db, patient) })
 
@@ -170,7 +226,10 @@ func TestSweeper_Overdue_NoObserver_NoOutbox(t *testing.T) {
 		t.Fatalf("Tick: %v", err)
 	}
 	if n != 0 {
-		t.Fatalf("tanpa observer tidak boleh ada outbox, enqueue %d", n)
+		t.Fatalf("tanpa observer tidak boleh ada outbox (termasuk sync_request), enqueue %d", n)
+	}
+	if stamps(t, db, occID).SweptAt == nil {
+		t.Fatal("tetap harus ditandai swept supaya tidak dibaca ulang")
 	}
 }
 
@@ -338,5 +397,215 @@ func TestSweeper_Start_TicksThenStopsOnCancel(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("Start tidak berhenti setelah ctx dibatalkan")
+	}
+}
+
+// P2: data basi (HP belum sync sejak jendela tutup) -> jangan menyimpulkan. Minta HP sync dulu
+// lewat data message ber-TTL, dan jangan kabari keluarga apa pun selama masa tunggu.
+func TestSweeper_StaleData_RequestsSyncFirst(t *testing.T) {
+	db := setupTestDB(t)
+	patient := seedUser(t, db, 7)
+	observer := seedUser(t, db, 7)
+	dev := seedDevice(t, db, patient, time.Now())
+	occID := seedOcc(t, db, patient, dev, model.DeliveryShown, model.OutcomeNone, 3*time.Hour, true)
+	seedActiveLink(t, db, patient, observer)
+	markStale(t, db, patient)
+	t.Cleanup(func() { cleanupUsers(t, db, patient, observer) })
+
+	sw := scheduler.NewSweeper(db)
+	tick(t, sw)
+
+	if n := outboxCount(db, occID); n != 0 {
+		t.Fatalf("data basi tidak boleh langsung dikabarkan ke keluarga, dapat %d", n)
+	}
+	reqs := syncRequests(t, db, patient)
+	if len(reqs) != 1 {
+		t.Fatalf("mau 1 sync_request ke HP Patient, dapat %d", len(reqs))
+	}
+	if p := reqs[0].Payload; p.Title != "" || p.Body != "" || p.TTLSeconds != 600 {
+		t.Fatalf("sync_request harus data message tanpa tampilan dengan TTL 600 detik, dapat %+v", p)
+	}
+	if st := stamps(t, db, occID); st.SyncRequestedAt == nil || st.SweptAt != nil || st.NoReportAt != nil {
+		t.Fatalf("mau sync_requested_at terisi, belum swept/no_report, dapat %+v", st)
+	}
+
+	// Masih dalam masa tunggu: tick berikutnya tidak menulis apa pun.
+	tick(t, sw)
+	if n := outboxCount(db, occID); n != 0 || len(syncRequests(t, db, patient)) != 1 {
+		t.Fatalf("selama masa tunggu tidak boleh ada kabar atau sync_request baru")
+	}
+}
+
+// HP menjawab sync_request (sync, walau tanpa perubahan): data segar -> MISSED yang yakin.
+func TestSweeper_StaleData_PhoneAnswers_ConcludesMissed(t *testing.T) {
+	db := setupTestDB(t)
+	patient := seedUser(t, db, 7)
+	observer := seedUser(t, db, 7)
+	dev := seedDevice(t, db, patient, time.Now())
+	occID := seedOcc(t, db, patient, dev, model.DeliveryShown, model.OutcomeNone, 3*time.Hour, true)
+	seedActiveLink(t, db, patient, observer)
+	markStale(t, db, patient)
+	t.Cleanup(func() { cleanupUsers(t, db, patient, observer) })
+
+	sw := scheduler.NewSweeper(db)
+	tick(t, sw)
+	markSynced(t, db, patient)
+	tick(t, sw)
+
+	var row model.NotificationOutbox
+	if err := db.First(&row, "dedupe_key = ?", occID+":"+observer+":"+model.StatusMissed).Error; err != nil {
+		t.Fatalf("setelah HP menjawab, MISSED harus ditulis: %v", err)
+	}
+	if stamps(t, db, occID).SweptAt == nil {
+		t.Fatal("harus swept setelah disimpulkan")
+	}
+}
+
+// HP menjawab dengan dosis yang ternyata sudah diminum saat offline: keluarga tidak dikabari apa
+// pun -- inilah tuduhan palsu yang dicegah.
+func TestSweeper_StaleData_PhoneAnswersTaken_NoAlert(t *testing.T) {
+	db := setupTestDB(t)
+	patient := seedUser(t, db, 7)
+	observer := seedUser(t, db, 7)
+	dev := seedDevice(t, db, patient, time.Now())
+	occID := seedOcc(t, db, patient, dev, model.DeliveryShown, model.OutcomeNone, 3*time.Hour, true)
+	seedActiveLink(t, db, patient, observer)
+	markStale(t, db, patient)
+	t.Cleanup(func() { cleanupUsers(t, db, patient, observer) })
+
+	sw := scheduler.NewSweeper(db)
+	tick(t, sw)
+	db.Exec(`UPDATE occurrences SET outcome = 'TAKEN', acted_at = due_at + interval '5 minutes' WHERE id = ?`, occID)
+	markSynced(t, db, patient)
+	tick(t, sw)
+	tick(t, sw)
+
+	if n := outboxCount(db, occID); n != 0 {
+		t.Fatalf("dosis yang ternyata diminum tidak boleh dikabarkan, dapat %d", n)
+	}
+}
+
+// HP tidak menjawab dalam masa tunggu: "belum ada kabar" (bukan tuduhan), lalu kabar susulan
+// dengan status sebenarnya saat datanya akhirnya masuk.
+func TestSweeper_NoAnswer_NoReportThenLateReport(t *testing.T) {
+	cases := []struct {
+		name, outcome, wantStatus, wantBody string
+	}{
+		{"ternyata diminum", model.OutcomeTaken, model.StatusTaken, "Kabar susulan: Ibu sudah menandai obat jam 07:00 diminum."},
+		{"memang terlewat", model.OutcomeNone, model.StatusMissed, "Kabar susulan: Ibu memang belum menandai obat jam 07:00."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			patient := seedUser(t, db, 7)
+			db.Exec(`UPDATE users SET display_name = 'Ibu' WHERE id = ?`, patient)
+			observer := seedUser(t, db, 7)
+			dev := seedDevice(t, db, patient, time.Now())
+			occID := seedOcc(t, db, patient, dev, model.DeliveryShown, model.OutcomeNone, 3*time.Hour, true)
+			seedActiveLink(t, db, patient, observer)
+			markStale(t, db, patient)
+			t.Cleanup(func() { cleanupUsers(t, db, patient, observer) })
+
+			sw := scheduler.NewSweeper(db)
+			tick(t, sw) // sync_request
+			db.Exec(`UPDATE occurrences SET sync_requested_at = now() - interval '11 minutes' WHERE id = ?`, occID)
+			tick(t, sw) // masa tunggu habis
+
+			var noReport model.NotificationOutbox
+			if err := db.First(&noReport, "dedupe_key = ?", occID+":"+observer+":"+model.NotifNoReport).Error; err != nil {
+				t.Fatalf("NO_REPORT harus ditulis setelah masa tunggu: %v", err)
+			}
+			if !strings.HasPrefix(noReport.Payload.Body, "Belum ada kabar dari HP Ibu untuk obat jam 07:00.") ||
+				noReport.Payload.Data["last_sync_at"] == "" {
+				t.Fatalf("payload NO_REPORT kurang: %+v", noReport.Payload)
+			}
+			if n := outboxCount(db, occID); n != 1 {
+				t.Fatalf("hanya NO_REPORT, tanpa MISSED/UNREMINDED, dapat %d baris", n)
+			}
+			if st := stamps(t, db, occID); st.NoReportAt == nil || st.SweptAt != nil {
+				t.Fatalf("mau no_report_at terisi dan belum swept (menunggu susulan), dapat %+v", st)
+			}
+
+			tick(t, sw) // HP masih diam: tidak ada kabar baru
+			if n := outboxCount(db, occID); n != 1 {
+				t.Fatalf("selama HP diam tidak boleh ada kabar baru, dapat %d", n)
+			}
+
+			// Data telat masuk.
+			db.Exec(`UPDATE occurrences SET outcome = ?, acted_at = CASE WHEN ? = 'TAKEN' THEN due_at + interval '5 minutes' END WHERE id = ?`,
+				tc.outcome, tc.outcome, occID)
+			markSynced(t, db, patient)
+			tick(t, sw)
+
+			var late model.NotificationOutbox
+			if err := db.First(&late, "dedupe_key = ?", occID+":"+observer+":"+model.NotifLateReport).Error; err != nil {
+				t.Fatalf("kabar susulan harus ditulis: %v", err)
+			}
+			if late.Payload.Data["status"] != tc.wantStatus || late.Payload.Body != tc.wantBody {
+				t.Fatalf("susulan salah: status=%s body=%q", late.Payload.Data["status"], late.Payload.Body)
+			}
+			if tc.outcome == model.OutcomeTaken && late.Payload.Data["acted_at"] == "" {
+				t.Fatal("susulan TAKEN harus membawa acted_at")
+			}
+			if stamps(t, db, occID).SweptAt == nil {
+				t.Fatal("harus swept setelah kabar susulan")
+			}
+
+			tick(t, sw)
+			if n := outboxCount(db, occID); n != 2 {
+				t.Fatalf("satu NO_REPORT + satu susulan, tidak lebih; dapat %d", n)
+			}
+		})
+	}
+}
+
+// Tiga obat jam yang sama cukup membangunkan HP sekali.
+func TestSweeper_SyncRequest_OnePerClosingMinute(t *testing.T) {
+	db := setupTestDB(t)
+	patient := seedUser(t, db, 7)
+	observer := seedUser(t, db, 7)
+	dev := seedDevice(t, db, patient, time.Now())
+	due := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Minute)
+	occs := []string{
+		seedOccAt(t, db, patient, dev, model.DeliveryShown, model.OutcomeNone, due, true),
+		seedOccAt(t, db, patient, dev, model.DeliveryShown, model.OutcomeNone, due, true),
+		seedOccAt(t, db, patient, dev, model.DeliveryUnknown, model.OutcomeNone, due, true),
+	}
+	seedActiveLink(t, db, patient, observer)
+	markStale(t, db, patient)
+	t.Cleanup(func() { cleanupUsers(t, db, patient, observer) })
+
+	tick(t, scheduler.NewSweeper(db))
+
+	if n := len(syncRequests(t, db, patient)); n != 1 {
+		t.Fatalf("mau 1 sync_request untuk 3 dosis yang tutup bersamaan, dapat %d", n)
+	}
+	for _, id := range occs {
+		if stamps(t, db, id).SyncRequestedAt == nil {
+			t.Fatalf("occurrence %s harus ditandai sync_requested_at", id)
+		}
+	}
+}
+
+// Dosis yang menunggu susulan lebih dari batas umur kabar ditutup tanpa kabar: HP yang diam selama
+// itu sudah dikabarkan lewat CONTACT_LOST.
+func TestSweeper_AwaitingReport_TooOld_SettledSilently(t *testing.T) {
+	db := setupTestDB(t)
+	patient := seedUser(t, db, 7)
+	observer := seedUser(t, db, 7)
+	dev := seedDevice(t, db, patient, time.Now())
+	occID := seedOcc(t, db, patient, dev, model.DeliveryShown, model.OutcomeNone, 30*time.Hour, true)
+	db.Exec(`UPDATE occurrences SET sync_requested_at = now() - interval '27 hours', no_report_at = now() - interval '27 hours' WHERE id = ?`, occID)
+	seedActiveLink(t, db, patient, observer)
+	markSynced(t, db, patient) // data akhirnya masuk, tapi sudah terlalu basi untuk susulan
+	t.Cleanup(func() { cleanupUsers(t, db, patient, observer) })
+
+	tick(t, scheduler.NewSweeper(db))
+
+	if n := outboxCount(db, occID); n != 0 {
+		t.Fatalf("susulan yang terlalu basi tidak boleh dikirim, dapat %d", n)
+	}
+	if stamps(t, db, occID).SweptAt == nil {
+		t.Fatal("harus swept supaya tidak dibaca ulang")
 	}
 }

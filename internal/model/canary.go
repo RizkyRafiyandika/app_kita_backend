@@ -49,15 +49,20 @@ type ProductMetrics struct {
 }
 
 type DoseMetrics struct {
-	Closed            int64   `json:"closed"`     // dosis yang jendelanya sudah tutup
-	Unreminded        int64   `json:"unreminded"` // di antaranya, pengingat gagal tampil
+	Closed     int64 `json:"closed"`     // dosis yang jendelanya sudah tutup
+	Unreminded int64 `json:"unreminded"` // di antaranya, pengingat gagal tampil
+	NoReport   int64 `json:"no_report"`  // di antaranya, HP belum mengirim kabar sejak jendela tutup
+	// UnremindedPercent dihitung dari dosis yang statusnya sudah diketahui (closed - no_report).
 	UnremindedPercent float64 `json:"unreminded_percent" gorm:"-"`
 }
 
+// ObserverAlertMetrics: kabar PERTAMA ke keluarga tentang dosis (MISSED, UNREMINDED, NO_REPORT).
+// Kabar susulan (LATE_REPORT) tidak dihitung.
 type ObserverAlertMetrics struct {
 	Total             int64    `json:"total"`
 	Unreminded        int64    `json:"unreminded"`
 	UnremindedPercent float64  `json:"unreminded_percent" gorm:"-"`
+	NoReport          int64    `json:"no_report"`
 	DelayP50Sec       *float64 `json:"delay_p50_sec"` // jendela tutup -> FCM terkirim
 	DelayP95Sec       *float64 `json:"delay_p95_sec"`
 }

@@ -3,6 +3,7 @@ package notifier
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 var (
@@ -19,7 +20,12 @@ type Message struct {
 	Title string
 	Body  string
 	Data  map[string]string
+	// TTL > 0: FCM membuang pesan kalau HP tidak terjangkau selama itu. 0 = default FCM (4 minggu).
+	TTL time.Duration
 }
+
+// DataOnly: tanpa judul dan isi, pesan dikirim sebagai data message (tidak tampil di HP).
+func (m Message) DataOnly() bool { return m.Title == "" && m.Body == "" }
 
 // Notifier menyembunyikan FCM dari service supaya service bisa dites tanpa Firebase.
 type Notifier interface {

@@ -12,7 +12,7 @@ Titik masuk dokumentasi backend. Satu dokumen per fitur, dan setiap dokumen ditu
 | [prd-v2-audit.md](prd-v2-audit.md) | **Hasil cek kesesuaian dengan PRD v2**: temuan, perbaikannya, dan yang masih terbuka | semua | 1–11 |
 | [auth.md](auth.md) | Register, login, sesi hybrid (JWT + refresh token), satu perangkat aktif, hapus akun | §5.2, §12.4, §12.6, §13.3 | 4 |
 | [sync.md](sync.md) | Data naik dari HP Patient: `shared_items`, `occurrences`, status turunan | §5.2, §6.1, §6.3, §12.4, §14.9 | 2, 5 |
-| [notification.md](notification.md) | Device + token FCM, sweeper MISSED/UNREMINDED/CONTACT_LOST, outbox worker | §9.4, §12.5, §14.10 | 6, 7 |
+| [notification.md](notification.md) | Device + token FCM, sweeper MISSED/UNREMINDED/NO_REPORT/CONTACT_LOST, `sync_request` + kabar susulan, outbox worker | §9.4, §12.5, §14.10 | 6, 7 |
 | [family-link.md](family-link.md) | Undang, klaim, setujui, level izin, cabut; layar Observer | §9.4, §12.1–12.3, §12.6, §12.7, §14.7, §14.8 | 8, 9 |
 | [manage.md](manage.md) | Penanggung Jawab: PIN step-up, proposal perubahan | §6.4, §12.3, §14.11 | 11 |
 | [canary.md](canary.md) | Alarm kenari, `/admin/reliability`, `/admin/metrics`, request id + log | §8.6, §17 | 10 |
@@ -149,6 +149,7 @@ Semua lewat goose ([migrations/](../migrations/)), bukan `AutoMigrate`.
 | 00016 | `permission_audit.proposal_id` |
 | 00017 | `users.deleted_at` |
 | 00018 | `canary_pings.fired_at`/`drift_ms` boleh NULL (kenari terlewat) |
+| 00019 | `occurrences.sync_requested_at`, `no_report_at` + fungsi `reported_status()` (kesimpulan hanya dari data segar) |
 
 ---
 

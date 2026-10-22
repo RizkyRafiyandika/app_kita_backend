@@ -17,6 +17,9 @@ const (
 	StatusSkipped    = "SKIPPED"
 	StatusMissed     = "MISSED"
 	StatusUnreminded = "UNREMINDED"
+	// StatusNoReport: jendela sudah tutup tapi HP belum mengirim kabar sejak itu, jadi server
+	// belum tahu apa yang terjadi. Diturunkan reported_status(), bukan occurrence_status().
+	StatusNoReport = "NO_REPORT"
 )
 
 type Occurrence struct {
@@ -39,18 +42,27 @@ type Occurrence struct {
 }
 
 // SweepCandidate: occurrence yang jendelanya sudah lewat dan belum ditimbang sweeper (§12.5).
-// Status dari occurrence_status() -- satu-satunya tempat logika status (P5). CanReport = device
-// asalnya mendukung CapabilityDeliveryState (§9.4).
+// Status dari reported_status() -- occurrence_status() ditambah kesegaran data (NO_REPORT kalau
+// HP belum sync sejak jendela tutup). CanReport = device asalnya mendukung
+// CapabilityDeliveryState (§9.4).
 type SweepCandidate struct {
-	ID             string    `gorm:"column:id"`
-	PatientID      string    `gorm:"column:patient_id"`
-	PatientName    string    `gorm:"column:patient_name"`
-	LocalLabel     string    `gorm:"column:local_label"`
-	DueAt          time.Time `gorm:"column:due_at"`
-	WindowMin      int       `gorm:"column:window_min"`
-	NotifyObserver bool      `gorm:"column:notify_observer"`
-	Status         string    `gorm:"column:status"`
-	CanReport      bool      `gorm:"column:can_report"`
+	ID              string     `gorm:"column:id"`
+	PatientID       string     `gorm:"column:patient_id"`
+	PatientName     string     `gorm:"column:patient_name"`
+	LocalLabel      string     `gorm:"column:local_label"`
+	DueAt           time.Time  `gorm:"column:due_at"`
+	WindowMin       int        `gorm:"column:window_min"`
+	NotifyObserver  bool       `gorm:"column:notify_observer"`
+	Status          string     `gorm:"column:status"`
+	CanReport       bool       `gorm:"column:can_report"`
+	ActedAt         *time.Time `gorm:"column:acted_at"`
+	SyncRequestedAt *time.Time `gorm:"column:sync_requested_at"`
+	LastSyncAt      *time.Time `gorm:"column:last_sync_at"`
+}
+
+// ClosedAt: saat jendela dosis tutup.
+func (c *SweepCandidate) ClosedAt() time.Time {
+	return c.DueAt.Add(time.Duration(c.WindowMin) * time.Minute)
 }
 
 // ObservedOccurrence: satu occurrence seperti dilihat Observer. Status dihitung oleh

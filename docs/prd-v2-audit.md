@@ -120,6 +120,8 @@ Ditulis supaya tidak "diperbaiki" kembali ke bunyi PRD.
 | Reject link | "dihapus" | `status='revoked'` + audit | Jejak audit tetap ada (§12.6). |
 | Hapus akun | — | Email tetap terpakai 30 hari | Ruang pemulihan manual oleh support; ganti email memang belum ada (§22). |
 | `permission_audit.proposal_id` | Tidak ada | Ada | Audit proposal butuh referensi ke proposal-nya (§12.6). |
+| Kesimpulan sweeper | Langsung dari data server saat jendela tutup (§12.5, §14.10) | Hanya dari data segar (`users.last_sync_at ≥` jendela tutup). Data basi → FCM `sync_request` → tanpa jawaban 10 menit → `NO_REPORT` → `LATE_REPORT` saat data masuk | Keputusan atas §5.1 (2026-10-22, opsi D). P2 dan §17 sama-sama terpenuhi: tidak ada tuduhan dari data basi, kabar pertama ≈ 12 menit paling lambat. Lihat [notification.md §1.3](notification.md#13-data-segar-minta-sync-kabar-susulan-p2). |
+| Bentuk diam (§9.4) | Tiga: MISSED, UNREMINDED, CONTACT_LOST | + `NO_REPORT` (tingkat dosis, "belum ada kabar") dan kabar susulan `LATE_REPORT` | Server tidak boleh berpura-pura tahu. Adherence dan % UNREMINDED tidak menghitung `NO_REPORT`. |
 
 ---
 
@@ -127,17 +129,14 @@ Ditulis supaya tidak "diperbaiki" kembali ke bunyi PRD.
 
 ### 5.1 Pertanyaan desain untuk PRD
 
-**Kesimpulan sweeper dari data server yang basi.** Sweeper menyimpulkan MISSED/UNREMINDED dari
-apa yang sudah naik ke server. Kalau HP Patient offline setelah alarm tampil, lalu dosisnya
-ditandai `TAKEN` saat masih offline, server melihat `SHOWN + NONE` dan mengirim "Ibu belum
-menandai obat". Itu tuduhan palsu (P2). Kasus UNREMINDED juga sama kalau alarm sebenarnya tampil
-tapi `delivery_state`-nya belum naik.
+~~**Kesimpulan sweeper dari data server yang basi.**~~ **Diputuskan 2026-10-22 (opsi D) dan sudah
+diterapkan** (migrasi 00019): sweeper hanya menyimpulkan dari data segar, meminta HP sync lewat
+FCM, dan mengabarkan "belum ada kabar" lalu kabar susulan kalau HP tidak menjawab. Lihat §4 dan
+[notification.md §1.3](notification.md#13-data-segar-minta-sync-kabar-susulan-p2).
 
-Penangkalnya jelas: sweeper baru boleh menyimpulkan setelah HP mengirim kabar sesudah jendela
-tutup (`devices.last_seen_at ≥ due_at + window_min`). Tapi penangkal itu menunda kabar MISSED
-yang benar sampai sync berikutnya (WorkManager setiap 4 jam). Itu bertabrakan dengan target §17
-"delay notifikasi missed < 15 menit". Karena ini pilihan antara dua aturan PRD, keputusannya ada
-di pemilik produk. Belum diubah.
+Yang masih perlu ditulis di PRD sendiri: §9.4 mendapat bentuk diam tingkat dosis `NO_REPORT`, dan
+§17 diperjelas menjadi "kabar **pertama** ke keluarga < 15 menit; MISSED yang pasti boleh
+menyusul".
 
 ### 5.2 Sisa pekerjaan backend (di luar temuan audit)
 
@@ -160,3 +159,6 @@ di pemilik produk. Belum diubah.
 | Occurrence masa depan yang dihapus karena jadwal berubah: kirim ulang dengan `notify_observer: false` | [sync.md](sync.md#5-panduan-klien-android) |
 | Laporkan kenari yang terlewat (`fired_at: null`) | [canary.md](canary.md#6-panduan-klien-android) |
 | Bentuk `proposed_value` per field | [manage.md](manage.md#43-ajukan-perubahan) |
+| Tangani FCM data message `sync_request`: expedited work → `POST /sync` (boleh kosong), tanpa tampilan | [sync.md](sync.md#5-panduan-klien-android) |
+| Batch sync yang dipecah: occurrence terbaru di request pertama | [sync.md](sync.md#5-panduan-klien-android) |
+| Tampilkan `NO_REPORT` netral dan ganti dengan `LATE_REPORT` (tag notifikasi = `occurrence_id`) | [notification.md](notification.md#6-payload-fcm-untuk-android) |

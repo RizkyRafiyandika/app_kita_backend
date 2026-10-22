@@ -10,6 +10,10 @@ diam, lalu memberi tahu keluarga lewat FCM. Acuan PRD: §5.2, §9.4, §12.5, §1
 - **Sweeper** (setiap 60 detik) menimbang setiap dosis yang jendelanya sudah lewat **tepat
   sekali**, dan mencari HP yang diam lebih dari 12 jam. Hasilnya ditulis sebagai **niat kirim** di
   `notification_outbox`, dalam satu transaksi.
+- **Hanya menyimpulkan dari data segar.** MISSED/UNREMINDED hanya dikabarkan kalau HP Patient
+  sudah sync **sesudah** jendela tutup. Kalau belum, sweeper meminta HP sync lewat FCM; tanpa
+  jawaban dalam 10 menit keluarga menerima "belum ada kabar" (bukan tuduhan), lalu **kabar
+  susulan** saat datanya masuk.
 - **Outbox worker** (setiap 10 detik) mengirim FCM **di luar transaksi**, dengan lease, retry,
   backoff, dan batas percobaan.
 - Pesan membedakan tiga bentuk diam (§9.4). Hanya `MISSED` yang menyebut dosis belum ditandai,
@@ -33,16 +37,18 @@ diam, lalu memberi tahu keluarga lewat FCM. Acuan PRD: §5.2, §9.4, §12.5, §1
 
 ## 1. Konsep
 
-### 1.1 Tiga bentuk diam (§9.4)
+### 1.1 Bentuk diam (§9.4)
 
 | Keadaan | Penyebab | Tingkat | Pesan ke Observer |
 |---|---|---|---|
-| `MISSED` | Alarm tampil (`delivery_state = SHOWN`), tidak ada aksi | dosis | "Ibu belum menandai obat jam 07:00." |
-| `UNREMINDED` | Alarm gagal tampil | dosis | "Pengingat di HP Ibu gagal muncul jam 07:00." |
+| `MISSED` | Alarm tampil (`delivery_state = SHOWN`), tidak ada aksi, **data segar** | dosis | "Ibu belum menandai obat jam 07:00." |
+| `UNREMINDED` | Alarm gagal tampil, **data segar** | dosis | "Pengingat di HP Ibu gagal muncul jam 07:00." |
+| `NO_REPORT` | Jendela tutup, HP belum mengirim kabar sejak itu | dosis | "Belum ada kabar dari HP Ibu untuk obat jam 07:00. Mungkin HP-nya sedang offline; kabar menyusul saat tersambung." |
 | `CONTACT_LOST` | HP aktif tidak mengirim kabar > 12 jam | device | "HP Ibu belum mengirim kabar lebih dari 12 jam." |
 
 "Ibu" adalah `display_name` Patient; kalau kosong, dipakai "keluarga kamu". `UNREMINDED` adalah
-**masalah aplikasi**, bukan kelalaian Patient.
+**masalah aplikasi**, bukan kelalaian Patient. `NO_REPORT` berarti server **belum tahu**; ia
+selalu diikuti kabar susulan (`LATE_REPORT`) begitu datanya masuk, kecuali sudah lewat 24 jam.
 
 ### 1.2 Kapan server boleh menyimpulkan
 
@@ -54,12 +60,42 @@ Sweeper hanya menyimpulkan kalau **semua** syarat ini terpenuhi:
 | Device asal occurrence punya capability `delivery_state` | App versi lama yang belum mencatat `delivery_state` dengan benar tidak boleh menghasilkan tuduhan (§9.4) |
 | `notify_observer = true` | Patient memilih dosis itu tidak dikabarkan (§5.2) |
 | Jendela tutup dalam 24 jam terakhir | Riwayat lama dari unggah awal (§14.6) tidak boleh membanjiri keluarga |
-| Patient punya Observer aktif | Tidak ada yang perlu dikabari |
+| Patient punya Observer aktif | Tidak ada yang perlu dikabari (dan HP tidak perlu dibangunkan) |
+| `users.last_sync_at ≥ due_at + window_min` (data segar) | Lihat §1.3. Kalau tidak terpenuhi, yang dikabarkan `NO_REPORT`, bukan MISSED/UNREMINDED |
 
-Occurrence yang gagal syarat 2–4 tetap **ditimbang** (`swept_at` diisi) supaya tidak dibaca
+Occurrence yang gagal syarat 2–5 tetap **ditimbang** (`swept_at` diisi) supaya tidak dibaca
 ulang, tapi tidak dikabarkan.
 
-### 1.3 Outbox transaksional (§13.3)
+### 1.3 Data segar, minta sync, kabar susulan (P2)
+
+Server hanya tahu apa yang sudah naik. Tanpa aturan ini, HP yang offline setelah alarm tampil
+lalu dosisnya ditandai TAKEN tetap terlihat `outcome = NONE` di server, dan keluarga menerima
+"Ibu belum menandai obat" -- tuduhan palsu.
+
+**Data segar** = HP Patient sudah sync sesudah jendela tutup (`users.last_sync_at ≥ due_at +
+window_min`). Setiap sync membawa semua perubahan lokal yang belum naik, dan hanya device aktif
+yang boleh sync, jadi status dosis itu di server adalah yang terbaru. Aturan ini ditulis sekali di
+fungsi SQL `reported_status()`, yang membungkus `occurrence_status()` dan memberi `NO_REPORT`
+selama data belum segar. Sweeper, layar Observer, dan metrik memakai fungsi yang sama.
+
+```
+jendela tutup
+ ├─ data segar                    → MISSED / UNREMINDED (atau tidak ada apa-apa kalau ditandai)
+ └─ data basi
+      ├─ FCM data message sync_request ke HP Patient (TTL 10 menit)      sync_requested_at
+      ├─ HP menjawab (sync, walau kosong) → data segar → simpulkan seperti biasa
+      └─ 10 menit tanpa jawaban → NO_REPORT ke Observer                    no_report_at
+           └─ data akhirnya masuk (≤ 24 jam) → LATE_REPORT (status sebenarnya) ke Observer
+```
+
+Waktu dari jendela tutup sampai kabar pertama: ≤ 1 tick + 10 menit + 1 tick ≈ 12 menit, tetap di
+bawah target §17 (< 15 menit). HP yang online menjawab dalam hitungan detik, jadi `NO_REPORT`
+praktis hanya muncul untuk HP yang benar-benar offline.
+
+Tiga dosis yang jendelanya tutup di menit yang sama cukup satu `sync_request`. `sync_request`
+tidak dikirim kalau Patient tidak punya Observer aktif.
+
+### 1.4 Outbox transaksional (§13.3)
 
 FCM dan Postgres tidak bisa di-commit atomik. Kalau kirim dulu baru tulis, crash di tengah
 membuat notifikasi terkirim dua kali. Kalau tulis dulu baru kirim, FCM yang gagal membuat
@@ -80,13 +116,14 @@ Migrasi: [00001](../migrations/00001_baseline_auth_schema.sql) (`devices`),
 [00008](../migrations/00008_create_notification_outbox.sql),
 [00013](../migrations/00013_add_occurrence_swept_at.sql),
 [00014](../migrations/00014_add_device_capabilities.sql),
-[00015](../migrations/00015_outbox_abandon_and_escalation.sql).
+[00015](../migrations/00015_outbox_abandon_and_escalation.sql),
+[00019](../migrations/00019_add_report_freshness.sql).
 
 ```
 devices              id (dari klien), user_id → users, fcm_token, app_version,
                      notif_enabled, exact_alarm_allowed, capabilities text[],
                      is_active, last_seen_at
-occurrences          + swept_at
+occurrences          + swept_at, sync_requested_at, no_report_at   (diisi sweeper, bukan klien)
 notification_outbox  id, target_user_id (tanpa FK), payload jsonb, dedupe_key UNIQUE,
                      attempts, send_after, sent_at, abandoned_at, last_error, created_at,
                      acknowledged_at, escalation_level (cadangan §22, belum dipakai)
@@ -96,6 +133,8 @@ notification_outbox  id, target_user_id (tanpa FK), payload jsonb, dedupe_key UN
 |---|---|
 | `idx_device_token` UNIQUE `(fcm_token) WHERE fcm_token IS NOT NULL` | Tanpa ini, alert bisa mendarat di HP bekas milik orang lain |
 | `idx_occ_sweep (due_at) WHERE outcome IN ('NONE','SNOOZED') AND swept_at IS NULL` | Menyusut seiring occurrence ditimbang |
+| `idx_occ_awaiting_report (due_at) WHERE no_report_at IS NOT NULL AND swept_at IS NULL` | Dosis yang menunggu kabar susulan; kecil |
+| `reported_status(outcome, delivery_state, due_at, window_min, last_sync_at)` | `occurrence_status()` + kesegaran data; satu-satunya tempat aturan `NO_REPORT` |
 | `notification_outbox.target_user_id` tanpa FK | Outbox tidak ikut terhapus kalau user dihapus sebelum terkirim |
 | `idx_outbox_pending (send_after) WHERE sent_at IS NULL AND abandoned_at IS NULL` | Index worker |
 
@@ -174,20 +213,33 @@ File: [internal/scheduler/sweeper.go](../internal/scheduler/sweeper.go). Dijalan
 ```
 BEGIN
   ── Bagian 1: dosis overdue ──
-  SELECT ... occurrence_status(...) AS status, '<delivery_state>' = ANY(device.capabilities)
+  SELECT ... reported_status(..., users.last_sync_at) AS status,
+             '<delivery_state>' = ANY(device.capabilities)
     FROM occurrences JOIN users LEFT JOIN devices(origin_device)
-    WHERE outcome IN ('NONE','SNOOZED') AND swept_at IS NULL
+    WHERE outcome IN ('NONE','SNOOZED') AND swept_at IS NULL AND no_report_at IS NULL
       AND due_at + window_min < now AND due_at < users.horizon_until
     ORDER BY due_at LIMIT 500
     FOR UPDATE OF occurrences SKIP LOCKED
-  untuk tiap kandidat dengan status MISSED / UNREMINDED:
-    tandai untuk swept_at
-    lewati kalau: notify_observer=false | tanpa capability | jendela tutup > 24 jam lalu
-    untuk tiap Observer aktif (di-cache per patient per tick):
-      INSERT outbox  dedupe_key = "<occurrence_id>:<observer_id>:<status>"  ON CONFLICT DO NOTHING
-  UPDATE occurrences SET swept_at = now WHERE id IN (...)
+  untuk tiap kandidat dengan status MISSED / UNREMINDED / NO_REPORT:
+    notify_observer=false | tanpa capability | tutup > 24 jam | tanpa Observer → swept, diam
+    MISSED / UNREMINDED (data segar):
+      INSERT outbox per Observer  dedupe "<occ>:<observer>:<status>"         → swept
+    NO_REPORT, belum pernah minta sync:
+      INSERT outbox sync_request ke Patient  dedupe "sync_request:<patient>:<menit tutup>"
+                                                                              → sync_requested_at
+    NO_REPORT, sync_requested_at ≥ 10 menit lalu:
+      INSERT outbox NO_REPORT per Observer  dedupe "<occ>:<observer>:NO_REPORT" → no_report_at
+    NO_REPORT, masih dalam 10 menit: tunggu
 
-  ── Bagian 2: device diam ──
+  ── Bagian 2: menunggu kabar susulan ──
+  SELECT ... WHERE no_report_at IS NOT NULL AND swept_at IS NULL  FOR UPDATE SKIP LOCKED
+  untuk tiap baris:
+    tutup > 24 jam lalu atau notify_observer=false   → swept, diam
+    masih NO_REPORT                                  → tunggu
+    selain itu (TAKEN/SKIPPED/MISSED/UNREMINDED):
+      INSERT outbox LATE_REPORT per Observer  dedupe "<occ>:<observer>:LATE_REPORT" → swept
+
+  ── Bagian 3: device diam ──
   SELECT devices WHERE is_active AND last_seen_at < now - 12 jam
                    AND user_id punya family_link aktif sebagai patient
   untuk tiap device, untuk tiap Observer:
@@ -195,7 +247,7 @@ BEGIN
 COMMIT
 ```
 
-- Status diambil dari `occurrence_status()`. Logika status tidak ditulis ulang di Go (P5).
+- Status diambil dari `reported_status()`. Logika status tidak ditulis ulang di Go (P5).
 - Kandidat yang statusnya masih `PENDING` menurut jam DB (beda jam aplikasi dan DB) dibiarkan
   untuk tick berikutnya.
 - Sisa antrean di atas 500 diambil tick berikutnya.
@@ -211,9 +263,17 @@ dikabari.
 
 ### 4.3 Batasan yang diketahui
 
-Sweeper menyimpulkan dari data yang sudah naik. HP yang offline setelah alarm tampil, lalu
-dosisnya ditandai saat masih offline, bisa menghasilkan kabar MISSED yang keliru. Lihat
-[prd-v2-audit.md §5.1](prd-v2-audit.md#51-pertanyaan-desain-untuk-prd).
+- **Batch sync yang dipecah.** `last_sync_at` diperbarui per request. Kalau klien memecah satu
+  sync menjadi beberapa request, request pertama sudah membuat data "segar" walau occurrence
+  terbaru ada di request berikutnya. Klien **wajib** mengirim occurrence terbaru di batch pertama
+  ([sync.md §5](sync.md#5-panduan-klien-android)).
+- **Prioritas FCM.** Android boleh menurunkan prioritas data message high-priority dari app yang
+  jarang menampilkan notifikasi. Akibatnya hanya keterlambatan: tanpa jawaban, keluarga menerima
+  `NO_REPORT` lalu susulan, bukan tuduhan.
+- **App tanpa penanganan `sync_request`.** HP tidak menjawab, jadi data basi selalu berakhir
+  `NO_REPORT` setelah 10 menit. Tetap jujur, hanya lebih lambat.
+- **Ditandai setelah jendela tutup.** Dosis yang dikabarkan MISSED dari data segar lalu ditandai
+  TAKEN belakangan tidak mendapat kabar susulan.
 
 ---
 
@@ -245,6 +305,11 @@ gagal sementara:
   sebelum selesai, baris itu otomatis diklaim ulang setelah lease habis.
 - **Backoff:** `1m × 2^attempts`, maksimal 30 menit. 12 percobaan ≈ 4 jam. Kabar dosis yang lebih
   tua dari itu sudah basi.
+- **TTL:** baris dengan `payload.ttl_seconds` (saat ini hanya `sync_request`, 600 detik) yang
+  sudah lewat umurnya langsung `abandoned_at` tanpa dikirim. Sisa umurnya diteruskan sebagai TTL
+  Android, jadi FCM juga membuangnya kalau HP tidak terjangkau.
+- **Data message:** baris tanpa `title` dan `body` dikirim tanpa blok `notification` -- tidak
+  tampil di HP, langsung ke `onMessageReceived`.
 - "Token mati" = FCM membalas `UNREGISTERED` atau `SENDER_ID_MISMATCH`. `INVALID_ARGUMENT` tidak
   dianggap token mati.
 
@@ -252,13 +317,16 @@ gagal sementara:
 
 ## 6. Payload FCM untuk Android
 
-Setiap pesan dikirim dengan `notification` (title/body) **dan** `data`, prioritas Android `high`.
-Klien membedakan jenis lewat `data.type`:
+Pesan tampil dikirim dengan `notification` (title/body) **dan** `data`; `sync_request` hanya
+`data`. Semua prioritas Android `high`. Klien membedakan jenis lewat `data.type`:
 
 | `data.type` | Field `data` lain | Penerima | Pemicu |
 |---|---|---|---|
-| `MISSED` | `occurrence_id`, `patient_id` | Observer | sweeper |
-| `UNREMINDED` | `occurrence_id`, `patient_id` | Observer | sweeper |
+| `MISSED` | `occurrence_id`, `patient_id` | Observer | sweeper (data segar) |
+| `UNREMINDED` | `occurrence_id`, `patient_id` | Observer | sweeper (data segar) |
+| `NO_REPORT` | `occurrence_id`, `patient_id`, `last_sync_at` (kalau pernah sync) | Observer | sweeper (HP tidak menjawab `sync_request`) |
+| `LATE_REPORT` | `occurrence_id`, `patient_id`, `status` (`TAKEN`/`SKIPPED`/`MISSED`/`UNREMINDED`), `acted_at` (kalau ada) | Observer | sweeper (data masuk setelah `NO_REPORT`) |
+| `sync_request` | `reason` | Patient (**data message**, tidak tampil, TTL 10 menit) | sweeper (data basi saat jendela tutup) |
 | `CONTACT_LOST` | `device_id`, `patient_id`, `last_seen_at` | Observer | sweeper |
 | `link_claimed` | `link_id` | Patient | kode undangan diklaim ([family-link.md](family-link.md)) |
 | `observer_deleted` | `link_id` | Patient | Observer menghapus akunnya ([auth.md](auth.md)) |
@@ -273,6 +341,13 @@ Saran untuk klien:
 - `edit_proposal` → `GET /proposals/pending`.
 - `CONTACT_LOST`: format `last_seen_at` di zona Observer ("sejak kemarin 17.00").
 - Tampilan `UNREMINDED` wajib berbeda dari `MISSED`: warna, ikon, dan teks (§16.1).
+- `NO_REPORT` tampil netral (abu-abu, ikon awan/offline), **bukan** merah. `last_sync_at`
+  diformat di zona Observer ("terakhir tersambung 06.55").
+- `LATE_REPORT` menggantikan kabar `NO_REPORT` untuk `occurrence_id` yang sama (pakai tag
+  notifikasi = `occurrence_id`), lalu muat ulang layar Observer.
+- `sync_request` (HP Patient): **jangan tampilkan apa pun**. Jadwalkan expedited work yang langsung
+  `POST /sync` -- walau tidak ada perubahan lokal, kirim batch kosong; sync kosong pun membuktikan
+  datanya segar. Lihat [sync.md §5](sync.md#5-panduan-klien-android).
 
 ---
 
@@ -294,10 +369,12 @@ Kode error: `400 validation_error`/`fcm_invalid_argument`, `404 device_not_found
 
 | Test | Membuktikan |
 |---|---|
-| `scheduler/sweeper_test.go` | MISSED per Observer dengan nama Patient; UNREMINDED; tanpa Observer → tanpa outbox; idempoten; ditimbang sekali (`swept_at`, bahkan setelah outbox dihapus); SNOOZED dikabarkan; `notify_observer=false`, tanpa capability, dan dosis > 24 jam ditimbang tanpa dikabarkan; CONTACT_LOST |
-| `scheduler/outbox_worker_test.go` | sukses, token mati, error sementara → backoff, tanpa device → backoff, percobaan ke-12 → abandoned |
+| `scheduler/sweeper_test.go` | MISSED per Observer dengan nama Patient; UNREMINDED; tanpa Observer → tanpa outbox dan tanpa `sync_request`; idempoten; ditimbang sekali (`swept_at`, bahkan setelah outbox dihapus); SNOOZED dikabarkan; `notify_observer=false`, tanpa capability, dan dosis > 24 jam ditimbang tanpa dikabarkan; data basi → `sync_request` dulu, tanpa kabar ke keluarga; HP menjawab → MISSED; HP menjawab TAKEN → tanpa kabar; tanpa jawaban → `NO_REPORT` lalu `LATE_REPORT` (TAKEN dan MISSED); satu `sync_request` per menit tutup; susulan > 24 jam ditutup diam-diam; CONTACT_LOST |
+| `scheduler/outbox_worker_test.go` | sukses, token mati, error sementara → backoff, tanpa device → backoff, percobaan ke-12 → abandoned; lewat TTL → abandoned tanpa dikirim; `sync_request` dikirim sebagai data message dengan sisa TTL |
+| `notifier/fcm_test.go` | data message tanpa blok `notification`, prioritas high, TTL Android; pesan tampil tanpa TTL |
+| `repository/occurrence_status_test.go` | `reported_status()` per cabang: segar/basi/belum pernah sync, TAKEN/SKIPPED/PENDING tidak tersentuh |
 | `repository/outbox_repository_test.go` | enqueue idempoten (`inserted=false` untuk duplikat), lease klaim, baris abandoned tidak diklaim lagi |
-| `repository/occurrence_repository_test.go` | `ClaimOverdue`: NONE + SNOOZED masuk, TAKEN / belum jatuh tempo / sudah di-sweep / di luar horizon tidak; status dan `can_report` dari SQL |
+| `repository/occurrence_repository_test.go` | `ClaimOverdue`: NONE + SNOOZED masuk, TAKEN / belum jatuh tempo / sudah di-sweep / sudah `NO_REPORT` / di luar horizon tidak; status dan `can_report` dari SQL; `ClaimAwaitingReport` |
 | `service/notification_service_test.go` | registrasi device, capabilities (dedupe + validasi), kirim uji |
 
 Verifikasi Lampiran A #7 ("HP asli berdering karena kodemu") tetap manual: daftarkan HP asli
@@ -318,6 +395,8 @@ satu tick sweeper + satu tick worker.
 | Hanya yang belum pernah dinotifikasikan (§12.5) | ✅ `swept_at` |
 | `FOR UPDATE SKIP LOCKED` (§12.5) | ✅ sweeper dan klaim outbox |
 | `notify_observer` (§5.2) | ✅ |
+| Tidak menuduh dari data basi (P2) | ✅ `reported_status()`, `sync_request`, `NO_REPORT`, `LATE_REPORT` |
+| Kabar pertama < 15 menit (§17) | ✅ ≈ 12 menit paling lambat (`NO_REPORT`); MISSED yang pasti bisa menyusul |
 | Outbox dalam transaksi yang sama, worker terpisah, retry + backoff (§14.10) | ✅ plus lease dan batas percobaan |
 | `dedupe_key = occurrence + observer + jenis` (§14.10) | ✅ |
 | Token mati → hapus `devices.fcm_token` (§14.10) | ✅ |
