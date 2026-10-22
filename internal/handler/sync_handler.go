@@ -29,6 +29,8 @@ func (h *SyncHandler) Sync(c fiber.Ctx) error {
 		switch {
 		case errors.Is(err, service.ErrValidation):
 			return jsonErr(c, fiber.StatusBadRequest, "validation_error", err.Error())
+		case errors.Is(err, service.ErrDeviceInactive):
+			return jsonErr(c, fiber.StatusConflict, "device_inactive", err.Error())
 		}
 		return internalError(c, "sync", err)
 	}

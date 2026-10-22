@@ -71,3 +71,7 @@ func TestSweeper_Start_TicksThenStopsOnCancel(t *testing.T) {
 		t.Fatal("Start harusnya sudah tick minimal sekali dalam 30ms dengan interval 5ms")
 	}
 }
+
+func (f *fakeOccurrenceRepo) FindByIDs(ctx context.Context, ids []string) (map[string]model.Occurrence, error) {
+	return map[string]model.Occurrence{}, nil
+}

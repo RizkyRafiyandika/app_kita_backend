@@ -3,14 +3,19 @@ package repository
 import (
 	"app-kita/internal/model"
 	"context"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // SyncRepository membungkus satu transaksi sync (§14.9): upsert shared_items + occurrences,
 // update users.horizon_until/last_sync_at, update devices.last_seen_at. Satu baris rusak ->
 // transaksi ROLLBACK semuanya, bukan sebagian.
+// ErrDeviceInactive: sync dari device yang bukan device aktif akun ini (§12.4).
+var ErrDeviceInactive = errors.New("device ini tidak aktif untuk akun ini")
+
 type SyncRepository interface {
 	Sync(ctx context.Context, in SyncInput) (SyncResult, error)
 }
@@ -33,7 +38,9 @@ type SyncInput struct {
 
 type SyncResult struct {
 	Accepted int
-	Rejected []string // ID occurrence yang ditolak karena client_rev basi (§14.9)
+	// Rejected berisi id item/occurrence yang tidak ditulis: client_rev basi (§14.9), id milik
+	// patient lain, atau id yang sudah dipakai untuk slot jadwal lain.
+	Rejected []string
 }
 
 type syncRepository struct {
@@ -48,29 +55,66 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 	result := SyncResult{}
 
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Satu perangkat aktif per Patient (§12.4): HP yang sudah "dipindahkan" tidak boleh lagi
+		// menulis riwayat. FOR SHARE menahan ActivateDevice yang berjalan bersamaan.
+		var active []string
+		if err := tx.Model(&model.Device{}).
+			Clauses(clause.Locking{Strength: "SHARE"}).
+			Where("id = ? AND user_id = ? AND is_active = true", in.DeviceID, in.PatientID).
+			Pluck("id", &active).Error; err != nil {
+			return err
+		}
+		if len(active) == 0 {
+			return ErrDeviceInactive
+		}
+
 		itemRepo := NewSharedItemRepository(tx)
 		occRepo := NewOccurrenceRepository(tx)
 
 		for i := range in.Items {
 			in.Items[i].PatientID = in.PatientID // paksa -- jangan percaya body
 			in.Items[i].UpdatedAt = in.Now
-			if err := itemRepo.Upsert(ctx, &in.Items[i]); err != nil {
-				return err
-			}
-			result.Accepted++
-		}
-
-		for i := range in.Occurrences {
-			in.Occurrences[i].PatientID = in.PatientID // paksa juga
-			in.Occurrences[i].OriginDevice = in.DeviceID
-			accepted, err := occRepo.Upsert(ctx, &in.Occurrences[i])
+			accepted, err := itemRepo.Upsert(ctx, &in.Items[i])
 			if err != nil {
 				return err
 			}
 			if accepted {
 				result.Accepted++
 			} else {
-				result.Rejected = append(result.Rejected, in.Occurrences[i].ID)
+				result.Rejected = append(result.Rejected, in.Items[i].ID)
+			}
+		}
+
+		ids := make([]string, len(in.Occurrences))
+		for i := range in.Occurrences {
+			ids[i] = in.Occurrences[i].ID
+		}
+		existing, err := occRepo.FindByIDs(ctx, ids)
+		if err != nil {
+			return err
+		}
+
+		for i := range in.Occurrences {
+			occ := &in.Occurrences[i]
+			occ.PatientID = in.PatientID // paksa juga
+			occ.OriginDevice = in.DeviceID
+
+			// Id yang sudah dipakai patient lain, atau dipakai untuk slot lain, ditolak per baris.
+			// Tanpa cek ini, upsert berikutnya menabrak primary key dan membatalkan seluruh batch.
+			if ex, ok := existing[occ.ID]; ok && !sameSlot(ex, occ) {
+				result.Rejected = append(result.Rejected, occ.ID)
+				continue
+			}
+
+			accepted, err := occRepo.Upsert(ctx, occ)
+			if err != nil {
+				return err
+			}
+			if accepted {
+				result.Accepted++
+				existing[occ.ID] = *occ
+			} else {
+				result.Rejected = append(result.Rejected, occ.ID)
 			}
 		}
 
@@ -87,4 +131,12 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 	})
 
 	return result, err
+}
+
+// sameSlot: baris lama dan kiriman menunjuk patient, item, dan jadwal yang sama. due_at dibanding
+// dengan toleransi di bawah 1 mikrodetik karena Postgres menyimpan timestamptz berpresisi mikrodetik.
+func sameSlot(existing model.Occurrence, incoming *model.Occurrence) bool {
+	return existing.PatientID == incoming.PatientID &&
+		existing.ItemID == incoming.ItemID &&
+		existing.DueAt.Sub(incoming.DueAt).Abs() < time.Microsecond
 }

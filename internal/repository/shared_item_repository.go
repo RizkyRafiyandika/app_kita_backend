@@ -10,8 +10,9 @@ import (
 
 type SharedItemRepository interface {
 	// Upsert idempoten lewat ON CONFLICT (id) -- klien sudah tahu id-nya (UUIDv7) sebelum kirim,
-	// jadi kirim ulang baris yang sama tidak membuat baris baru (§6.3, §14.9).
-	Upsert(ctx context.Context, data *model.SharedItem) error
+	// jadi kirim ulang baris yang sama tidak membuat baris baru (§6.3, §14.9). accepted=false
+	// berarti id itu milik patient lain dan barisnya tidak disentuh.
+	Upsert(ctx context.Context, data *model.SharedItem) (accepted bool, err error)
 	FindByID(ctx context.Context, id string) (*model.SharedItem, error)
 }
 
@@ -23,13 +24,18 @@ func NewSharedItemRepository(db *gorm.DB) SharedItemRepository {
 	return &sharedItemRepository{db: db}
 }
 
-func (r *sharedItemRepository) Upsert(ctx context.Context, data *model.SharedItem) error {
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+func (r *sharedItemRepository) Upsert(ctx context.Context, data *model.SharedItem) (bool, error) {
+	tx := r.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"public_label", "is_active", "updated_at",
 		}),
-	}).Create(data).Error
+		// Tanpa syarat ini, siapa pun yang tahu id item bisa menimpa label milik patient lain.
+		Where: clause.Where{Exprs: []clause.Expression{
+			clause.Expr{SQL: "shared_items.patient_id = excluded.patient_id"},
+		}},
+	}).Create(data)
+	return tx.RowsAffected > 0, tx.Error
 }
 
 func (r *sharedItemRepository) FindByID(ctx context.Context, id string) (*model.SharedItem, error) {

@@ -26,10 +26,10 @@ func TestSharedItemRepository_UpsertIsIdempotent(t *testing.T) {
 
 	item := &model.SharedItem{ID: itemID, PatientID: userID, PublicLabel: &label, IsActive: true}
 
-	if err := repo.Upsert(ctx, item); err != nil {
+	if _, err := repo.Upsert(ctx, item); err != nil {
 		t.Fatalf("upsert pertama: %v", err)
 	}
-	if err := repo.Upsert(ctx, item); err != nil {
+	if _, err := repo.Upsert(ctx, item); err != nil {
 		t.Fatalf("upsert kedua (sama persis): %v", err)
 	}
 

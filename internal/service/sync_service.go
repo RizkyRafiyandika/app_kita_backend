@@ -4,9 +4,33 @@ import (
 	"app-kita/internal/model"
 	"app-kita/internal/repository"
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
+
+const (
+	// Batas ukuran satu batch. Unggah awal (§14.6) untuk 5 obat x 3 dosis x 44 hari = 660
+	// occurrence, jadi 1000 masih longgar; lebih dari itu klien wajib memecah batch.
+	maxSyncItems       = 500
+	maxSyncOccurrences = 1000
+
+	maxPublicLabel = 100
+	maxWindowMin   = 24 * 60
+
+	// horizon_until di luar ini hampir pasti bug klien (PRD memakai 14 hari). Horizon yang terlalu
+	// jauh membuat sweeper menyimpulkan tentang jadwal yang belum pernah naik (§9.4).
+	maxHorizonAhead = 60 * 24 * time.Hour
+)
+
+var localLabelPattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+// ErrDeviceInactive: akun ini aktif di HP lain; HP ini harus "dipindahkan" dulu (§12.4).
+var ErrDeviceInactive = errors.New("device ini tidak aktif untuk akun ini; pindahkan pengingat ke HP ini dulu")
 
 type SyncService interface {
 	Sync(ctx context.Context, patientID, deviceID string, req model.SyncRequest) (model.SyncResponse, error)
@@ -14,18 +38,19 @@ type SyncService interface {
 
 type syncService struct {
 	repo repository.SyncRepository
+	now  func() time.Time
 }
 
 func NewSyncService(repo repository.SyncRepository) SyncService {
-	return &syncService{repo: repo}
+	return &syncService{repo: repo, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // patientID dan deviceID WAJIB dari token (handler ambil dari CurrentUser), bukan dari body --
 // pola sama dengan DeviceService.Register, mencegah IDOR.
 func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req model.SyncRequest) (model.SyncResponse, error) {
-	now := time.Now().UTC()
-	if req.HorizonUntil.Before(now) {
-		return model.SyncResponse{}, fmt.Errorf("%w: horizon_until tidak boleh di masa lalu", ErrValidation)
+	now := s.now()
+	if err := validateSync(req, now); err != nil {
+		return model.SyncResponse{}, err
 	}
 
 	result, err := s.repo.Sync(ctx, repository.SyncInput{
@@ -36,6 +61,9 @@ func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req 
 		Items:        req.Items,
 		Occurrences:  req.Occurrences,
 	})
+	if errors.Is(err, repository.ErrDeviceInactive) {
+		return model.SyncResponse{}, ErrDeviceInactive
+	}
 	if err != nil {
 		return model.SyncResponse{}, err
 	}
@@ -45,4 +73,73 @@ func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req 
 		rejected = []string{}
 	}
 	return model.SyncResponse{Accepted: result.Accepted, Rejected: rejected}, nil
+}
+
+// validateSync menolak batch yang pasti akan ditolak DB, sebelum transaksi dibuka. Hasilnya 400
+// yang menyebut baris mana yang rusak, bukan 500 dari pelanggaran CHECK constraint (§14.9:
+// satu baris rusak tetap membatalkan seluruh batch).
+func validateSync(req model.SyncRequest, now time.Time) error {
+	if req.HorizonUntil.Before(now) {
+		return fmt.Errorf("%w: horizon_until tidak boleh di masa lalu", ErrValidation)
+	}
+	if req.HorizonUntil.After(now.Add(maxHorizonAhead)) {
+		return fmt.Errorf("%w: horizon_until maksimal %d hari ke depan", ErrValidation, int(maxHorizonAhead.Hours()/24))
+	}
+	if len(req.Items) > maxSyncItems || len(req.Occurrences) > maxSyncOccurrences {
+		return fmt.Errorf("%w: satu batch maksimal %d item dan %d occurrence, pecah jadi beberapa request",
+			ErrValidation, maxSyncItems, maxSyncOccurrences)
+	}
+
+	for i, it := range req.Items {
+		bad := func(reason string) error {
+			return fmt.Errorf("%w: items[%d] (%s): %s", ErrValidation, i, it.ID, reason)
+		}
+		if !isUUID(it.ID) {
+			return bad("id harus UUID")
+		}
+		if it.PublicLabel != nil && utf8.RuneCountInString(*it.PublicLabel) > maxPublicLabel {
+			return bad(fmt.Sprintf("public_label maksimal %d karakter", maxPublicLabel))
+		}
+	}
+
+	for i, o := range req.Occurrences {
+		bad := func(reason string) error {
+			return fmt.Errorf("%w: occurrences[%d] (%s): %s", ErrValidation, i, o.ID, reason)
+		}
+		switch {
+		case !isUUID(o.ID):
+			return bad("id harus UUID")
+		case !isUUID(o.ItemID):
+			return bad("item_id harus UUID")
+		case o.DueAt.IsZero():
+			return bad("due_at wajib diisi")
+		case time.Time(o.LocalDate).IsZero():
+			return bad("local_date wajib diisi")
+		case !localLabelPattern.MatchString(o.LocalLabel):
+			return bad(`local_label harus berformat "HH:mm"`)
+		case o.WindowMin < 1 || o.WindowMin > maxWindowMin:
+			return bad(fmt.Sprintf("window_min harus 1-%d", maxWindowMin))
+		case !oneOf(o.DeliveryState, model.DeliveryUnknown, model.DeliveryShown, model.DeliverySuppressed):
+			return bad("delivery_state harus UNKNOWN, SHOWN, atau SUPPRESSED")
+		case !oneOf(o.Outcome, model.OutcomeNone, model.OutcomeTaken, model.OutcomeSkipped, model.OutcomeSnoozed):
+			return bad("outcome harus NONE, TAKEN, SKIPPED, atau SNOOZED")
+		case o.ClientRev < 0:
+			return bad("client_rev tidak boleh negatif")
+		}
+	}
+	return nil
+}
+
+func isUUID(s string) bool {
+	_, err := uuid.Parse(s)
+	return err == nil
+}
+
+func oneOf(v string, allowed ...string) bool {
+	for _, a := range allowed {
+		if v == a {
+			return true
+		}
+	}
+	return false
 }
