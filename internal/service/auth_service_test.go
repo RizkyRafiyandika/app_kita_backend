@@ -19,18 +19,23 @@ import (
 // fakeAuthRepo menyimpan semuanya di map. Setiap Find mengembalikan salinan, meniru DB:
 // mengubah hasil query tidak mengubah data tersimpan.
 type fakeAuthRepo struct {
-	users    map[string]*model.User
-	devices  map[string]*model.Device
-	sessions map[string]*model.Session
-	refresh  map[string]*model.RefreshToken
+	users     map[string]*model.User
+	devices   map[string]*model.Device
+	sessions  map[string]*model.Session
+	refresh   map[string]*model.RefreshToken
+	transfers map[string]*model.DeviceTransfer
+	packages  map[string]*model.DeviceTransferPackage
+	outbox    []*model.NotificationOutbox
 }
 
 func newFakeAuthRepo() *fakeAuthRepo {
 	return &fakeAuthRepo{
-		users:    map[string]*model.User{},
-		devices:  map[string]*model.Device{},
-		sessions: map[string]*model.Session{},
-		refresh:  map[string]*model.RefreshToken{},
+		users:     map[string]*model.User{},
+		devices:   map[string]*model.Device{},
+		sessions:  map[string]*model.Session{},
+		refresh:   map[string]*model.RefreshToken{},
+		transfers: map[string]*model.DeviceTransfer{},
+		packages:  map[string]*model.DeviceTransferPackage{},
 	}
 }
 
@@ -43,6 +48,10 @@ func (f *fakeAuthRepo) CreateUser(_ context.Context, u *model.User) error {
 		if existing.Email == u.Email {
 			return gorm.ErrDuplicatedKey
 		}
+		if u.Username != nil && existing.Username != nil &&
+			strings.EqualFold(*existing.Username, *u.Username) {
+			return gorm.ErrDuplicatedKey
+		}
 	}
 	c := *u
 	f.users[u.ID] = &c
@@ -52,6 +61,20 @@ func (f *fakeAuthRepo) CreateUser(_ context.Context, u *model.User) error {
 func (f *fakeAuthRepo) FindUserByEmail(_ context.Context, email string) (*model.User, error) {
 	for _, u := range f.users {
 		if u.Email == email && u.DeletedAt == nil {
+			c := *u
+			return &c, nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (f *fakeAuthRepo) FindUserByIdentifier(_ context.Context, identifier string) (*model.User, error) {
+	for _, u := range f.users {
+		if u.DeletedAt != nil {
+			continue
+		}
+		if u.Email == identifier ||
+			(u.Username != nil && strings.EqualFold(*u.Username, identifier)) {
 			c := *u
 			return &c, nil
 		}
@@ -390,31 +413,35 @@ func TestLogin_OtherDeviceKeepsBothSessions(t *testing.T) {
 	}
 }
 
-// "Pindahkan pengingat ke HP ini": HP baru aktif, HP lama dinonaktifkan dan sesinya dicabut.
-func TestActivateDevice_MovesActiveDevice(t *testing.T) {
+// HP kedua tidak bisa lagi mengambil alih lewat /devices/activate: pindah wajib disetujui HP lama
+// (DeviceTransferService). App versi lama memanggil activate otomatis tiap dibuka.
+func TestActivateDevice_RefusesWhenAnotherDeviceActive(t *testing.T) {
 	e := newTestAuth(t)
 	a := e.register(t, phoneA)
-	e.repo.devices[phoneA].FCMToken = strPtr("token-a")
 	b := e.login(t, phoneB)
 
+	assertErr(t, e.svc.ActivateDevice(ctx, e.principal(t, b.AccessToken)), ErrTransferRequired)
+	if !e.repo.devices[phoneA].IsActive || e.repo.devices[phoneB].IsActive {
+		t.Fatal("HP A harus tetap aktif")
+	}
+	if err := e.svc.CheckSession(ctx, e.principal(t, a.AccessToken).SessionID); err != nil {
+		t.Fatalf("sesi HP A tidak boleh dicabut: %v", err)
+	}
+}
+
+// Tanpa HP aktif lain (mis. HP lama logout), activate tetap boleh.
+func TestActivateDevice_WhenNoOtherActive(t *testing.T) {
+	e := newTestAuth(t)
+	a := e.register(t, phoneA)
+	b := e.login(t, phoneB)
+	if err := e.svc.Logout(ctx, e.principal(t, a.AccessToken)); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.svc.ActivateDevice(ctx, e.principal(t, b.AccessToken)); err != nil {
 		t.Fatalf("ActivateDevice: %v", err)
 	}
 	if !e.repo.devices[phoneB].IsActive {
 		t.Fatal("HP B harus aktif")
-	}
-	if old := e.repo.devices[phoneA]; old.IsActive || old.FCMToken != nil {
-		t.Fatalf("HP A harus nonaktif tanpa token FCM, dapat active=%v token=%v", old.IsActive, old.FCMToken)
-	}
-	assertRevoked(t, e.session(t, a.AccessToken), model.RevokeReplaced)
-	if err := e.svc.CheckSession(ctx, e.principal(t, b.AccessToken).SessionID); err != nil {
-		t.Fatalf("sesi HP B harus tetap aktif: %v", err)
-	}
-
-	// Login ulang di HP A sekarang yang jadi "HP kedua".
-	again := e.login(t, phoneA)
-	if again.DeviceActive {
-		t.Fatal("HP A tidak boleh otomatis aktif kembali")
 	}
 }
 
@@ -448,11 +475,12 @@ func TestRefresh_ReuseRevokesWholeSession(t *testing.T) {
 	e := newTestAuth(t)
 	stolen := e.register(t, phoneA).RefreshToken
 
-	// Pemilik asli refresh duluan, lalu maling memakai token yang sama.
+	// Pemilik asli refresh duluan, lalu maling memakai token yang sama (di luar grace window).
 	legit, err := e.refresh(stolen, phoneA)
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.clock.Advance(time.Minute)
 	_, err = e.refresh(stolen, phoneA)
 	assertErr(t, err, ErrTokenReused)
 

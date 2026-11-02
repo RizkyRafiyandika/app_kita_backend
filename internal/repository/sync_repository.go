@@ -34,6 +34,8 @@ type SyncInput struct {
 	HorizonUntil time.Time
 	Items        []model.SharedItem
 	Occurrences  []model.Occurrence
+	// ActiveItemIDs: nil = jangan bersihkan apa pun (lihat model.SyncRequest).
+	ActiveItemIDs *[]string
 }
 
 type SyncResult struct {
@@ -118,6 +120,12 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 			}
 		}
 
+		if in.ActiveItemIDs != nil {
+			if err := pruneOrphans(tx, in.PatientID, in.Now, *in.ActiveItemIDs); err != nil {
+				return err
+			}
+		}
+
 		if err := tx.Model(&model.User{}).Where("id = ?", in.PatientID).
 			Updates(map[string]any{
 				"horizon_until": in.HorizonUntil,
@@ -131,6 +139,39 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 	})
 
 	return result, err
+}
+
+// pruneOrphans: samakan daftar obat aktif di server dengan HP aktif. Dijalankan SETELAH upsert,
+// supaya obat yang baru naik di batch yang sama sudah ada saat dibandingkan.
+//
+//   - shared_items yang tidak ada di keep: dinonaktifkan (bukan dihapus -- riwayat keluarga masih
+//     menunjuknya).
+//   - occurrence obat itu yang masih rencana murni (belum jatuh tempo, belum pernah tampil, belum
+//     ditandai, belum disapu): dihapus. Riwayat yang sudah terjadi tidak disentuh.
+//   - shared_items yang ADA di keep tapi nonaktif: diaktifkan lagi. Terjadi saat akun pindah ke HP
+//     kosong (obatnya dinonaktifkan) lalu kembali ke HP yang masih menyimpan obatnya.
+func pruneOrphans(tx *gorm.DB, patientID string, now time.Time, keep []string) error {
+	if len(keep) > 0 {
+		if err := tx.Model(&model.SharedItem{}).
+			Where("patient_id = ? AND is_active = false AND id IN ?", patientID, keep).
+			Updates(map[string]any{"is_active": true, "updated_at": now}).Error; err != nil {
+			return err
+		}
+	}
+	items := tx.Model(&model.SharedItem{}).Where("patient_id = ? AND is_active = true", patientID)
+	plans := tx.Where(
+		"patient_id = ? AND due_at > ? AND outcome = ? AND delivery_state = ? AND swept_at IS NULL",
+		patientID, now, model.OutcomeNone, model.DeliveryUnknown,
+	)
+	// NOT IN dengan daftar kosong bukan SQL sah; daftar kosong = semua obat sudah tidak ada.
+	if len(keep) > 0 {
+		items = items.Where("id NOT IN ?", keep)
+		plans = plans.Where("item_id NOT IN ?", keep)
+	}
+	if err := items.Updates(map[string]any{"is_active": false, "updated_at": now}).Error; err != nil {
+		return err
+	}
+	return plans.Delete(&model.Occurrence{}).Error
 }
 
 // sameSlot: baris lama dan kiriman menunjuk patient, item, dan jadwal yang sama. due_at dibanding

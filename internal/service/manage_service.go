@@ -2,6 +2,7 @@ package service
 
 import (
 	"app-kita/internal/model"
+	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
 	"bytes"
 	"context"
@@ -168,13 +169,17 @@ func (s *manageService) CreateProposal(ctx context.Context, proposedBy string, r
 		}
 
 		// 6) Beri tahu HP Patient lewat outbox yang sudah ada (dedupe = proposal_id).
+		msg := notifier.Render(ctx, model.TplProposalCreated, nil)
 		if err := tx.EnqueueOutbox(ctx, &model.NotificationOutbox{
 			ID: newID(), TargetUserID: patientID,
 			DedupeKey: "proposal:" + p.ID,
 			Payload: model.NotifPayload{
-				Title: "Usulan perubahan dari Penanggung Jawab",
-				Body:  "Ada usulan perubahan menunggu konfirmasi kamu.",
-				Data:  map[string]string{"proposal_id": p.ID, "type": "edit_proposal"},
+				Title: msg.Title,
+				Body:  msg.Body,
+				Data: map[string]string{
+					"proposal_id": p.ID, "type": "edit_proposal",
+					notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+				},
 			},
 		}); err != nil {
 			return err
@@ -280,15 +285,16 @@ func (s *manageService) ExpireOverdue(ctx context.Context) (int, error) {
 // permission_audit (§12.6) dan dikabarkan ke Penanggung Jawab yang mengusulkannya (§14.11
 // "notif hasil"). actor nil = sistem (kedaluwarsa).
 func recordResolution(ctx context.Context, tx repository.ManageRepository, p *model.EditProposal, status string, actor *string, now time.Time) error {
-	var action, title, body string
+	var action, key string
 	switch status {
 	case model.ProposalApplied:
-		action, title, body = model.AuditProposalApplied, "Usulan diterima", "Usulan perubahan kamu sudah diterapkan."
+		action, key = model.AuditProposalApplied, model.TplProposalApplied
 	case model.ProposalRejected:
-		action, title, body = model.AuditProposalRejected, "Usulan ditolak", "Usulan perubahan kamu tidak diterapkan."
+		action, key = model.AuditProposalRejected, model.TplProposalRejected
 	default:
-		action, title, body = model.AuditProposalExpired, "Usulan kedaluwarsa", "Usulan perubahan kamu tidak dikonfirmasi dalam 48 jam."
+		action, key = model.AuditProposalExpired, model.TplProposalExpired
 	}
+	msg := notifier.Render(ctx, key, nil)
 
 	if err := tx.InsertAudit(ctx, &model.PermissionAudit{
 		ID: newID(), LinkID: &p.LinkID, ActorID: actor, Action: action, ProposalID: &p.ID, At: now,
@@ -299,11 +305,12 @@ func recordResolution(ctx context.Context, tx repository.ManageRepository, p *mo
 		ID: newID(), TargetUserID: p.ProposedBy,
 		DedupeKey: "proposal_result:" + p.ID,
 		Payload: model.NotifPayload{
-			Title: title,
-			Body:  body,
+			Title: msg.Title,
+			Body:  msg.Body,
 			Data: map[string]string{
 				"type": "edit_proposal_result", "proposal_id": p.ID,
 				"patient_id": p.PatientID, "status": status,
+				notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
 			},
 		},
 	})

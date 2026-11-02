@@ -32,6 +32,7 @@ diam, lalu memberi tahu keluarga lewat FCM. Acuan PRD: §5.2, §9.4, §12.5, §1
 7. [Endpoint uji coba](#7-endpoint-uji-coba)
 8. [Pengujian](#8-pengujian)
 9. [Kesesuaian dengan PRD v2](#9-kesesuaian-dengan-prd-v2)
+10. [Template notifikasi](#10-template-notifikasi)
 
 ---
 
@@ -117,14 +118,16 @@ Migrasi: [00001](../migrations/00001_baseline_auth_schema.sql) (`devices`),
 [00013](../migrations/00013_add_occurrence_swept_at.sql),
 [00014](../migrations/00014_add_device_capabilities.sql),
 [00015](../migrations/00015_outbox_abandon_and_escalation.sql),
-[00019](../migrations/00019_add_report_freshness.sql).
+[00019](../migrations/00019_add_report_freshness.sql),
+[00024](../migrations/00024_create_device_transfers.sql).
 
 ```
 devices              id (dari klien), user_id → users, fcm_token, app_version,
                      notif_enabled, exact_alarm_allowed, capabilities text[],
-                     is_active, last_seen_at
+                     is_active, last_seen_at, device_name
 occurrences          + swept_at, sync_requested_at, no_report_at   (diisi sweeper, bukan klien)
-notification_outbox  id, target_user_id (tanpa FK), payload jsonb, dedupe_key UNIQUE,
+notification_outbox  id, target_user_id (tanpa FK), target_device_id (tanpa FK, opsional),
+                     payload jsonb, dedupe_key UNIQUE,
                      attempts, send_after, sent_at, abandoned_at, last_error, created_at,
                      acknowledged_at, escalation_level (cadangan §22, belum dipakai)
 ```
@@ -136,6 +139,7 @@ notification_outbox  id, target_user_id (tanpa FK), payload jsonb, dedupe_key UN
 | `idx_occ_awaiting_report (due_at) WHERE no_report_at IS NOT NULL AND swept_at IS NULL` | Dosis yang menunggu kabar susulan; kecil |
 | `reported_status(outcome, delivery_state, due_at, window_min, last_sync_at)` | `occurrence_status()` + kesegaran data; satu-satunya tempat aturan `NO_REPORT` |
 | `notification_outbox.target_user_id` tanpa FK | Outbox tidak ikut terhapus kalau user dihapus sebelum terkirim |
+| `notification_outbox.target_device_id` | Push ke **HP tertentu**, walau nonaktif: permintaan pindah ke HP lama dan "akunmu dipindahkan" ([auth.md §1.11](auth.md#111-satu-perangkat-aktif-per-akun)). `NULL` = device aktif seperti biasa |
 | `idx_outbox_pending (send_after) WHERE sent_at IS NULL AND abandoned_at IS NULL` | Index worker |
 
 ---
@@ -164,7 +168,8 @@ X-Device-ID: <uuid instalasi>
   "app_version": "1.2.0",
   "notif_enabled": true,
   "exact_alarm_allowed": false,
-  "capabilities": ["delivery_state"]
+  "capabilities": ["delivery_state"],
+  "device_name": "Samsung A14"
 }
 ```
 
@@ -189,8 +194,10 @@ X-Device-ID: <uuid instalasi>
 - `capabilities`: maksimal 32, masing-masing `[a-z0-9_]{1,32}`, duplikat dibuang. Nilai yang
   dikenal server: `delivery_state`.
 - `is_active` di respons adalah status sebenarnya. Endpoint ini **tidak** mengaktifkan device;
-  status aktif hanya diatur oleh login dan `POST /devices/activate`
-  ([auth.md](auth.md#5-panduan-klien-android)).
+  status aktif hanya diatur oleh login, pindah HP (`/devices/transfer`), dan `POST
+  /devices/activate` ([auth.md §1.11](auth.md#111-satu-perangkat-aktif-per-akun)).
+- `device_name` opsional (maks. 64 karakter, dipotong), dipakai di dialog dan push pindah HP. Tidak
+  dikirim = nama lama tetap.
 - `fcm_token` kosong diterima; `fcm_token` tidak pernah dikembalikan di respons.
 - Kalau token yang sama sebelumnya milik device lain, token dilepas dari device lama dulu.
 - Butuh sesi aktif.
@@ -198,8 +205,9 @@ X-Device-ID: <uuid instalasi>
 **Kapan klien memanggil:** setelah login/register, setiap app dibuka, setiap `onNewToken`, dan
 setiap izin notifikasi/alarm berubah.
 
-**Hanya device aktif yang menerima push.** Logout dan "pindahkan ke HP lain" sama-sama melepas
-`fcm_token` dan menonaktifkan device lama.
+**Hanya device aktif yang menerima push**, kecuali baris outbox ber-`target_device_id`. Logout
+melepas `fcm_token` dan menonaktifkan device. Pindah HP menonaktifkan HP lama tapi `fcm_token`-nya
+baru dilepas worker **setelah** push "akunmu dipindahkan" terkirim (§5).
 
 ---
 
@@ -290,10 +298,11 @@ klaim (satu statement atomik):
                ORDER BY send_after LIMIT 50 FOR UPDATE SKIP LOCKED)
   RETURNING *
 untuk tiap baris:
-  device = device AKTIF target dengan fcm_token
+  device = target_device_id ada ? device itu (aktif atau tidak) : device AKTIF target
   ├─ tidak ada device/token            → gagal sementara
   └─ kirim FCM
-       ├─ sukses                        → sent_at = now
+       ├─ sukses                        → sent_at = now; kalau device ber-target itu nonaktif,
+       │                                  lepas fcm_token-nya (HP lama tidak menerima apa pun lagi)
        ├─ token mati                    → hapus fcm_token dari devices, sent_at = now
        └─ gagal lain                    → gagal sementara
 gagal sementara:
@@ -305,7 +314,8 @@ gagal sementara:
   sebelum selesai, baris itu otomatis diklaim ulang setelah lease habis.
 - **Backoff:** `1m × 2^attempts`, maksimal 30 menit. 12 percobaan ≈ 4 jam. Kabar dosis yang lebih
   tua dari itu sudah basi.
-- **TTL:** baris dengan `payload.ttl_seconds` (saat ini hanya `sync_request`, 600 detik) yang
+- **TTL:** baris dengan `payload.ttl_seconds` (`sync_request` 600 detik, `device_transfer_request`
+  24 jam = batas persetujuan otomatis) yang
   sudah lewat umurnya langsung `abandoned_at` tanpa dikirim. Sisa umurnya diteruskan sebagai TTL
   Android, jadi FCM juga membuangnya kalau HP tidak terjangkau.
 - **Data message:** baris tanpa `title` dan `body` dikirim tanpa blok `notification` -- tidak
@@ -318,7 +328,14 @@ gagal sementara:
 ## 6. Payload FCM untuk Android
 
 Pesan tampil dikirim dengan `notification` (title/body) **dan** `data`; `sync_request` hanya
-`data`. Semua prioritas Android `high`. Klien membedakan jenis lewat `data.type`:
+`data`. Semua prioritas Android `high`. Teks title/body dirender dari `notification_templates`
+([§10](#10-template-notifikasi)). Klien membedakan jenis lewat `data.type`.
+
+Semua pesan tampil juga membawa `data.channel` (id channel Android: `family_alert`, atau
+`family_alert_urgent` untuk obat URGENT) dan notifikasi dosis/device ke Observer membawa
+`data.priority` (`NORMAL`/`IMPORTANT`/`URGENT`, dari `shared_items.priority`). Server memasang
+`android.notification.channel_id` dari `data.channel`, jadi channel tetap benar walau app di
+background dan notifikasinya ditampilkan sistem.
 
 | `data.type` | Field `data` lain | Penerima | Pemicu |
 |---|---|---|---|
@@ -332,6 +349,8 @@ Pesan tampil dikirim dengan `notification` (title/body) **dan** `data`; `sync_re
 | `observer_deleted` | `link_id` | Patient | Observer menghapus akunnya ([auth.md](auth.md)) |
 | `edit_proposal` | `proposal_id` | Patient | proposal baru ([manage.md](manage.md)) |
 | `edit_proposal_result` | `proposal_id`, `patient_id`, `status` | Penanggung Jawab | proposal diterapkan/ditolak/kedaluwarsa |
+| `device_transfer_request` | `transfer_id` | HP aktif (lama) akun itu | HP lain minta pindah ([auth.md §3.7](auth.md#37-pindah-hp)) |
+| `session_revoked` | `reason` (`moved`) | HP lama, walau sudah nonaktif | pindah HP selesai (disetujui / otomatis 24 jam) |
 
 Saran untuk klien:
 
@@ -339,6 +358,9 @@ Saran untuk klien:
   `GET /observed/:patient_id/today`.
 - `link_claimed` → buka layar persetujuan (`GET /links/observers`).
 - `edit_proposal` → `GET /proposals/pending`.
+- `device_transfer_request` → buka dialog Setujui / Tolak (`GET /devices/transfer/:transfer_id`).
+- `session_revoked` → hapus token, **hentikan semua alarm lokal**, tampilkan "Akunmu dipindahkan
+  ke HP lain". Push ini hanya mempercepat; 401 `session_moved` tetap harus ditangani.
 - `CONTACT_LOST`: format `last_seen_at` di zona Observer ("sejak kemarin 17.00").
 - Tampilan `UNREMINDED` wajib berbeda dari `MISSED`: warna, ikon, dan teks (§16.1).
 - `NO_REPORT` tampil netral (abu-abu, ikon awan/offline), **bukan** merah. `last_sync_at`
@@ -370,7 +392,7 @@ Kode error: `400 validation_error`/`fcm_invalid_argument`, `404 device_not_found
 | Test | Membuktikan |
 |---|---|
 | `scheduler/sweeper_test.go` | MISSED per Observer dengan nama Patient; UNREMINDED; tanpa Observer → tanpa outbox dan tanpa `sync_request`; idempoten; ditimbang sekali (`swept_at`, bahkan setelah outbox dihapus); SNOOZED dikabarkan; `notify_observer=false`, tanpa capability, dan dosis > 24 jam ditimbang tanpa dikabarkan; data basi → `sync_request` dulu, tanpa kabar ke keluarga; HP menjawab → MISSED; HP menjawab TAKEN → tanpa kabar; tanpa jawaban → `NO_REPORT` lalu `LATE_REPORT` (TAKEN dan MISSED); satu `sync_request` per menit tutup; susulan > 24 jam ditutup diam-diam; CONTACT_LOST |
-| `scheduler/outbox_worker_test.go` | sukses, token mati, error sementara → backoff, tanpa device → backoff, percobaan ke-12 → abandoned; lewat TTL → abandoned tanpa dikirim; `sync_request` dikirim sebagai data message dengan sisa TTL |
+| `scheduler/outbox_worker_test.go` | sukses, token mati, error sementara → backoff, tanpa device → backoff, percobaan ke-12 → abandoned; lewat TTL → abandoned tanpa dikirim; `sync_request` dikirim sebagai data message dengan sisa TTL; `target_device_id` sampai ke HP nonaktif lalu tokennya dilepas, HP aktif tetap memegang token |
 | `notifier/fcm_test.go` | data message tanpa blok `notification`, prioritas high, TTL Android; pesan tampil tanpa TTL |
 | `repository/occurrence_status_test.go` | `reported_status()` per cabang: segar/basi/belum pernah sync, TAKEN/SKIPPED/PENDING tidak tersentuh |
 | `repository/outbox_repository_test.go` | enqueue idempoten (`inserted=false` untuk duplikat), lease klaim, baris abandoned tidak diklaim lagi |
@@ -403,3 +425,116 @@ satu tick sweeper + satu tick worker.
 | `fcm_token` unik (§5.2) | ✅ |
 | Satu perangkat aktif per Patient (§12.4) | ✅ |
 | Kolom cadangan eskalasi (§22) | ✅ |
+
+---
+
+## 10. Template notifikasi
+
+Teks notifikasi tidak ditulis di kode. Semua judul dan isi diambil dari tabel
+`notification_templates` ([00021](../migrations/00021_create_notification_templates.sql),
+[00024](../migrations/00024_create_device_transfers.sql)), jadi
+mengubah kata-kata atau menambah varian cukup lewat SQL, tanpa deploy.
+
+```
+notification_templates  key, locale ('id'), channel (push|local), audience (patient|observer),
+                        title, body, description, updated_at          PK (key, locale)
+```
+
+- **`push`**: dirender server ([internal/notifier/templates.go](../internal/notifier/templates.go))
+  saat baris outbox ditulis; payload outbox menyimpan **teks jadi**.
+- **`local`**: dirender app di HP Patient (pengingat dosis, stok). Server tidak mengisinya, hanya
+  membagikannya lewat `GET /api/v1/notification-templates?channel=local`.
+- **Cache**: server memuat semua template push sekali, lalu memuat ulang paling cepat tiap 60 detik.
+  Perubahan SQL berlaku paling lama 1 menit kemudian. DB gagal dibaca → cache lama tetap dipakai.
+- **Fallback**: setiap kunci punya salinan di
+  [template_fallback.go](../internal/notifier/template_fallback.go). Dipakai kalau barisnya hilang
+  dari DB (dicatat sebagai warning), sehingga notifikasi tidak pernah terkirim kosong. Test
+  memastikan fallback sama persis dengan seed migrasi.
+
+### 10.1 Placeholder
+
+`{{nama}}` diganti nilai variabel. Variabel yang tidak dikenal atau kosong menjadi string kosong,
+spasi ganda dan spasi sebelum tanda baca dirapikan, lalu huruf pertama judul/isi dikapitalkan
+("keluarga kamu belum ..." → "Keluarga kamu belum ...").
+
+| Variabel | Isi | Dipakai di |
+|---|---|---|
+| `patient_name` | `users.display_name` Patient, kosong → "keluarga kamu" | dosis, device |
+| `item_label` | `shared_items.public_label`, kosong → "obat" | dosis |
+| `local_label` | jam dinding Patient, "07:00" | dosis |
+| `observer_name` | `display_name` Observer | `link.claimed`, `link.observer_deleted` |
+| `to_device_name` | `devices.device_name` HP tujuan, kosong → "HP lain" | `device.transfer_request`, `session.moved` |
+| `medicine_name`, `details`, `time`, `stock`, `days` | diisi app | channel `local` |
+
+### 10.2 Daftar kunci
+
+| Kunci | Channel | Audience | Kapan |
+|---|---|---|---|
+| `dose.missed` / `dose.missed.urgent` | push | observer | `MISSED` |
+| `dose.unreminded` / `dose.unreminded.urgent` | push | observer | `UNREMINDED` |
+| `dose.no_report` | push | observer | `NO_REPORT` |
+| `dose.late_report.taken` / `.skipped` / `.missed` / `.unreminded` | push | observer | `LATE_REPORT` per status |
+| `device.contact_lost` | push | observer | `CONTACT_LOST` |
+| `proposal.applied` / `.rejected` / `.expired` | push | observer | `edit_proposal_result` |
+| `link.claimed` | push | patient | `link_claimed` |
+| `link.observer_deleted` | push | patient | `observer_deleted` |
+| `proposal.created` | push | patient | `edit_proposal` |
+| `device.transfer_request` | push | patient | `device_transfer_request` (ke HP lama) |
+| `session.moved` | push | patient | `session_revoked` (ke HP lama setelah pindah) |
+| `reminder.dose` / `.important` / `.urgent` | local | patient | pengingat dosis per prioritas |
+| `reminder.renotify` | local | patient | pengingat ulang selama belum ditandai |
+| `reminder.public` | local | patient | versi layar kunci, **tanpa nama obat** |
+| `stock.low` / `stock.empty` | local | patient | stok hampir habis / habis |
+
+Judul notifikasi dosis untuk Observer selalu diawali nama Patient, karena satu Observer bisa
+memantau lebih dari satu orang. Semantik §1.1 tetap: MISSED = "belum menandai", bukan "belum
+minum"; UNREMINDED = masalah aplikasi/izin, bukan kelalaian Patient.
+
+### 10.3 Prioritas dan varian urgent
+
+`shared_items.priority` (`NORMAL` | `IMPORTANT` | `URGENT`, [00022](../migrations/00022_add_shared_item_priority.sql))
+dikirim app lewat `POST /sync` ([sync.md](sync.md)). Untuk obat `URGENT`, sweeper memakai kunci
+`<key>.urgent` kalau barisnya ada, selain itu kunci dasar; channel Android `family_alert_urgent`.
+`IMPORTANT` memakai teks dasar dan `family_alert` (bedanya ada di pengingat lokal di HP Patient).
+
+### 10.4 Mengubah atau menambah template
+
+```sql
+-- Ubah kata-kata (berlaku paling lama 60 detik kemudian, tanpa restart):
+UPDATE notification_templates
+SET title = '{{patient_name}} belum menandai obat jam {{local_label}}', updated_at = now()
+WHERE key = 'dose.missed' AND locale = 'id';
+
+-- Tambah varian urgent untuk kunci yang belum punya:
+INSERT INTO notification_templates (key, channel, audience, title, body, description)
+VALUES ('dose.no_report.urgent', 'push', 'observer',
+        'Penting: {{patient_name}} belum ada kabar obat {{local_label}}',
+        'HP {{patient_name}} belum mengirim kabar untuk {{item_label}} jam {{local_label}}.',
+        'NO_REPORT untuk obat URGENT');
+```
+
+Kunci baru yang dipakai **kode** juga wajib ditambahkan ke `template_fallback.go` dan migrasi
+(test akan gagal kalau tidak). Varian `.urgent` untuk kunci yang sudah ada cukup lewat SQL.
+
+### 10.5 Endpoint
+
+```http
+GET /api/v1/notification-templates?channel=local
+Authorization: Bearer <access_token>
+X-Device-ID: <uuid>
+```
+
+```json
+{
+  "status": "success",
+  "data": [
+    { "key": "reminder.dose", "title": "Waktunya minum {{medicine_name}}", "body": "{{details}}",
+      "updated_at": "2026-10-29T05:04:14Z" }
+  ]
+}
+```
+
+- `channel` wajib, `push` atau `local` (selain itu `400 validation_error`). Locale tetap `id`.
+- Cukup JWT (tidak butuh sesi aktif): isinya bukan data pengguna.
+- App menyimpan hasilnya dan merender sendiri; kalau belum pernah berhasil mengambil, app memakai
+  teks bawaannya.

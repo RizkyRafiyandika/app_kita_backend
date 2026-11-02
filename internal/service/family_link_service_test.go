@@ -282,7 +282,7 @@ func TestFamilyLink_Claim_NormalizesCodeAndNotifiesPatient(t *testing.T) {
 		t.Fatalf("balasan klaim harus menyebut patient: %+v", res)
 	}
 	if len(repo.outbox) != 1 || repo.outbox[0].TargetUserID != patientA ||
-		repo.outbox[0].Payload.Data["type"] != "link_claimed" || !strings.HasPrefix(repo.outbox[0].Payload.Body, "Budi ingin memantau kamu") {
+		repo.outbox[0].Payload.Data["type"] != "link_claimed" || !strings.HasPrefix(repo.outbox[0].Payload.Body, "Budi ingin memantau jadwal obat kamu") {
 		t.Fatalf("Patient harus diberi tahu lewat outbox: %+v", repo.outbox)
 	}
 }

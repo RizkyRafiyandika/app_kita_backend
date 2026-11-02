@@ -1,0 +1,129 @@
+package notifier
+
+import (
+	"app-kita/internal/model"
+	"context"
+	"log/slog"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const templateCacheTTL = 60 * time.Second
+
+type Vars map[string]string
+
+type Rendered struct {
+	Title string
+	Body  string
+}
+
+type TemplateSource interface {
+	ListByChannel(ctx context.Context, channel, locale string) ([]model.NotificationTemplate, error)
+}
+
+type templateStore struct {
+	mu       sync.Mutex
+	src      TemplateSource
+	now      func() time.Time
+	cache    map[string]model.NotificationTemplate
+	loadedAt time.Time
+	warned   map[string]bool
+}
+
+var defaultStore = &templateStore{now: time.Now}
+
+func UseTemplateSource(src TemplateSource) {
+	defaultStore.mu.Lock()
+	defer defaultStore.mu.Unlock()
+	defaultStore.src = src
+	defaultStore.cache = nil
+	defaultStore.loadedAt = time.Time{}
+}
+
+func Render(ctx context.Context, key string, vars Vars) Rendered {
+	t := defaultStore.lookup(ctx, key)
+	return Rendered{Title: fill(t.Title, vars), Body: fill(t.Body, vars)}
+}
+func RenderForPriority(ctx context.Context, key, priority string, vars Vars) Rendered {
+	if priority == model.PriorityUrgent {
+		if urgent := key + model.TemplateUrgentSuffix; defaultStore.has(ctx, urgent) {
+			key = urgent
+		}
+	}
+	return Render(ctx, key, vars)
+}
+
+func (s *templateStore) has(ctx context.Context, key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshLocked(ctx)
+	if _, ok := s.cache[key]; ok {
+		return true
+	}
+	return false
+}
+
+func (s *templateStore) lookup(ctx context.Context, key string) model.NotificationTemplate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshLocked(ctx)
+	if t, ok := s.cache[key]; ok {
+		return t
+	}
+	if s.src != nil && !s.warned[key] {
+		if s.warned == nil {
+			s.warned = map[string]bool{}
+		}
+		s.warned[key] = true
+		slog.Warn("template notifikasi tidak ada di DB, pakai fallback", "key", key)
+	}
+	return model.NotificationTemplate{}
+}
+
+func (s *templateStore) refreshLocked(ctx context.Context) {
+	if s.src == nil {
+		return
+	}
+	if s.cache != nil && s.now().Sub(s.loadedAt) < templateCacheTTL {
+		return
+	}
+	rows, err := s.src.ListByChannel(ctx, model.TemplateChannelPush, model.TemplateLocaleDefault)
+	s.loadedAt = s.now() // juga saat gagal, supaya DB yang mati tidak dibanjiri query
+	if err != nil {
+		slog.Error("muat template notifikasi gagal", "err", err)
+		return
+	}
+	cache := make(map[string]model.NotificationTemplate, len(rows))
+	for _, r := range rows {
+		cache[r.Key] = r
+	}
+	s.cache = cache
+	s.warned = nil
+}
+
+var (
+	placeholderPattern = regexp.MustCompile(`\{\{\s*([a-z0-9_]+)\s*\}\}`)
+	spaceBeforePunct   = regexp.MustCompile(`\s+([.,!?:;)])`)
+)
+
+func fill(text string, vars Vars) string {
+	out := placeholderPattern.ReplaceAllStringFunc(text, func(m string) string {
+		name := placeholderPattern.FindStringSubmatch(m)[1]
+		return vars[name]
+	})
+	out = strings.Join(strings.Fields(out), " ")
+	out = spaceBeforePunct.ReplaceAllString(out, "$1")
+	return capitalizeFirst(strings.TrimSpace(out))
+}
+
+func capitalizeFirst(s string) string {
+	r, size := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[size:]
+}

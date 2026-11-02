@@ -3,6 +3,7 @@ package service
 import (
 	"app-kita/internal/authn"
 	"app-kita/internal/model"
+	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
 	"context"
 	"errors"
@@ -93,14 +94,19 @@ func (s *accountService) DeleteAccount(ctx context.Context, p authn.Principal, p
 			// Observer menghapus akun -> Patient diberi tahu (§12.6). Kebalikannya tidak:
 			// Observer tidak pernah diberi tahu bahwa aksesnya berakhir.
 			if l.Status == model.LinkActive && l.ObserverID != nil && *l.ObserverID == user.ID {
+				msg := notifier.Render(ctx, model.TplLinkObserverDeleted,
+					notifier.Vars{"observer_name": nameOr(user.DisplayName, "Salah satu keluarga")})
 				if err := tx.EnqueueOutbox(ctx, &model.NotificationOutbox{
 					ID:           newID(),
 					TargetUserID: l.PatientID,
 					DedupeKey:    "observer_deleted:" + l.ID,
 					Payload: model.NotifPayload{
-						Title: "Pemantau berhenti",
-						Body:  nameOr(user.DisplayName, "Salah satu keluarga") + " tidak lagi memantau kamu karena akunnya dihapus.",
-						Data:  map[string]string{"type": "observer_deleted", "link_id": l.ID},
+						Title: msg.Title,
+						Body:  msg.Body,
+						Data: map[string]string{
+							"type": "observer_deleted", "link_id": l.ID,
+							notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+						},
 					},
 				}); err != nil {
 					return err

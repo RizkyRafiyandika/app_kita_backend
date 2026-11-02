@@ -4,15 +4,24 @@ import "time"
 
 type RegisterRequest struct {
 	Email       string `json:"email"`
+	Username    string `json:"username"`
 	Password    string `json:"password"`
 	DisplayName string `json:"display_name"`
 	AppVersion  string `json:"app_version"`
 }
 
 type LoginRequest struct {
+	Identifier string `json:"identifier"`
 	Email      string `json:"email"`
 	Password   string `json:"password"`
 	AppVersion string `json:"app_version"`
+}
+
+func (r *LoginRequest) LoginIdentifier() string {
+	if r.Identifier != "" {
+		return r.Identifier
+	}
+	return r.Email
 }
 
 type RefreshRequest struct {
@@ -30,10 +39,25 @@ type TokenPair struct {
 
 type AuthResponse struct {
 	TokenPair
-	User *User `json:"user"`
-	// DeviceActive=false: akun ini sudah aktif di HP lain (§12.4). Tanyakan "Pindahkan pengingat
-	// ke HP ini?", lalu panggil POST /devices/activate kalau pengguna setuju.
-	DeviceActive bool `json:"device_active"`
+	User         *User             `json:"user"`
+	DeviceActive bool              `json:"device_active"`
+	ActiveDevice *ActiveDeviceInfo `json:"active_device"`
+}
+
+type ActiveDeviceInfo struct {
+	DeviceName *string    `json:"device_name"`
+	LastSeenAt *time.Time `json:"last_seen_at"`
+}
+
+type MeResponse struct {
+	*User
+	DeviceActive bool              `json:"device_active"`
+	ActiveDevice *ActiveDeviceInfo `json:"active_device"`
+}
+
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
 }
 
 type DeleteAccountRequest struct {

@@ -14,17 +14,16 @@ type AuthRepository interface {
 
 	CreateUser(ctx context.Context, user *model.User) error
 	FindUserByEmail(ctx context.Context, email string) (*model.User, error)
+	FindUserByIdentifier(ctx context.Context, identifier string) (*model.User, error)
 	FindUserByID(ctx context.Context, id string) (*model.User, error)
-
-	// AttachDevice membuat device atau memindahkannya ke user ini, tanpa menyentuh fcm_token.
 	AttachDevice(ctx context.Context, device *model.Device) error
-	// DetachDevice mengosongkan fcm_token dan menonaktifkan device supaya HP yang sudah
-	// logout tidak lagi menerima alert.
 	DetachDevice(ctx context.Context, deviceID string) error
 	DetachUserDevices(ctx context.Context, userID string) error
-	// OtherActiveDevices: device aktif milik user selain exceptDeviceID (§12.4).
 	OtherActiveDevices(ctx context.Context, userID, exceptDeviceID string) ([]string, error)
 	SetDeviceActive(ctx context.Context, deviceID string) error
+	FindDeviceByID(ctx context.Context, id string) (*model.Device, error)
+	DeactivateDevice(ctx context.Context, deviceID string) error
+	UpdatePasswordHash(ctx context.Context, userID, hash string) error
 
 	CreateSession(ctx context.Context, session *model.Session) error
 	FindSessionByID(ctx context.Context, id string) (*model.Session, error)
@@ -33,10 +32,27 @@ type AuthRepository interface {
 	RevokeSession(ctx context.Context, id, reason string, now time.Time) error
 	RevokeDeviceSessions(ctx context.Context, deviceID, reason string, now time.Time) error
 	RevokeUserSessions(ctx context.Context, userID, reason string, now time.Time) error
+	RevokeOtherUserSessions(ctx context.Context, userID, exceptSessionID, reason string, now time.Time) error
+	OtherSessionDeviceIDs(ctx context.Context, userID, exceptSessionID string) ([]string, error)
 
 	CreateRefreshToken(ctx context.Context, token *model.RefreshToken) error
 	FindRefreshTokenForUpdate(ctx context.Context, hash string) (*model.RefreshToken, error)
 	MarkRefreshTokenUsed(ctx context.Context, id string, now time.Time) error
+	FindUnusedChild(ctx context.Context, parentID string) (*model.RefreshToken, error)
+
+	CreateTransfer(ctx context.Context, t *model.DeviceTransfer) error
+	FindTransferForUpdate(ctx context.Context, id string) (*model.DeviceTransfer, error)
+	FindPendingTransferForUpdate(ctx context.Context, userID string) (*model.DeviceTransfer, error)
+	FindPendingIncomingForUpdate(ctx context.Context, fromDeviceID string) (*model.DeviceTransfer, error)
+	ResolveTransfer(ctx context.Context, id, status string, now time.Time) error
+	DueTransferIDs(ctx context.Context, now time.Time, limit int) ([]string, error)
+	SetTransferPublicKey(ctx context.Context, id, publicKey string) error
+	SaveTransferPackage(ctx context.Context, transferID string, payload []byte, now time.Time) error
+	FindTransferPackage(ctx context.Context, transferID string) ([]byte, error)
+	HasTransferPackage(ctx context.Context, transferID string) (bool, error)
+	DeleteTransferPackage(ctx context.Context, transferID string) error
+	DeleteTransferPackagesBefore(ctx context.Context, before time.Time) (int64, error)
+	EnqueueOutbox(ctx context.Context, item *model.NotificationOutbox) error
 }
 
 type authRepository struct {
@@ -61,6 +77,17 @@ func (r *authRepository) FindUserByEmail(ctx context.Context, email string) (*mo
 	var user model.User
 	// Akun yang dihapus tidak bisa login lagi (§12.6).
 	if err := r.db.WithContext(ctx).First(&user, "email = ? AND deleted_at IS NULL", email).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func (r *authRepository) FindUserByIdentifier(ctx context.Context, identifier string) (*model.User, error) {
+	var user model.User
+	if err := r.db.WithContext(ctx).First(&user,
+		"(email = ? OR lower(username) = lower(?)) AND deleted_at IS NULL",
+		identifier, identifier,
+	).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -178,4 +205,142 @@ func (r *authRepository) MarkRefreshTokenUsed(ctx context.Context, id string, no
 	return r.db.WithContext(ctx).Model(&model.RefreshToken{}).
 		Where("id = ?", id).
 		Update("used_at", now).Error
+}
+
+func (r *authRepository) FindDeviceByID(ctx context.Context, id string) (*model.Device, error) {
+	var device model.Device
+	if err := r.db.WithContext(ctx).First(&device, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &device, nil
+}
+
+func (r *authRepository) DeactivateDevice(ctx context.Context, deviceID string) error {
+	return r.db.WithContext(ctx).Model(&model.Device{}).
+		Where("id = ?", deviceID).
+		Update("is_active", false).Error
+}
+
+func (r *authRepository) UpdatePasswordHash(ctx context.Context, userID, hash string) error {
+	return r.db.WithContext(ctx).Model(&model.User{}).
+		Where("id = ?", userID).
+		Update("password_hash", hash).Error
+}
+
+func (r *authRepository) RevokeOtherUserSessions(ctx context.Context, userID, exceptSessionID, reason string, now time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.Session{}).
+		Where("user_id = ? AND id <> ? AND revoked_at IS NULL", userID, exceptSessionID).
+		Updates(map[string]any{"revoked_at": now, "revoke_reason": reason}).Error
+}
+
+func (r *authRepository) OtherSessionDeviceIDs(ctx context.Context, userID, exceptSessionID string) ([]string, error) {
+	var ids []string
+	err := r.db.WithContext(ctx).Model(&model.Session{}).
+		Where("user_id = ? AND id <> ? AND revoked_at IS NULL", userID, exceptSessionID).
+		Distinct().Pluck("device_id", &ids).Error
+	return ids, err
+}
+
+func (r *authRepository) FindUnusedChild(ctx context.Context, parentID string) (*model.RefreshToken, error) {
+	var token model.RefreshToken
+	if err := r.db.WithContext(ctx).
+		Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		First(&token, "parent_id = ? AND used_at IS NULL", parentID).Error; err != nil {
+		return nil, err
+	}
+	return &token, nil
+}
+
+func (r *authRepository) CreateTransfer(ctx context.Context, t *model.DeviceTransfer) error {
+	return r.db.WithContext(ctx).Create(t).Error
+}
+
+func (r *authRepository) FindTransferForUpdate(ctx context.Context, id string) (*model.DeviceTransfer, error) {
+	var t model.DeviceTransfer
+	if err := r.db.WithContext(ctx).
+		Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		First(&t, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *authRepository) FindPendingTransferForUpdate(ctx context.Context, userID string) (*model.DeviceTransfer, error) {
+	var t model.DeviceTransfer
+	if err := r.db.WithContext(ctx).
+		Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		First(&t, "user_id = ? AND status = ?", userID, model.TransferPending).Error; err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *authRepository) FindPendingIncomingForUpdate(ctx context.Context, fromDeviceID string) (*model.DeviceTransfer, error) {
+	var t model.DeviceTransfer
+	if err := r.db.WithContext(ctx).
+		Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		First(&t, "from_device_id = ? AND status = ?", fromDeviceID, model.TransferPending).Error; err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *authRepository) ResolveTransfer(ctx context.Context, id, status string, now time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.DeviceTransfer{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"status": status, "resolved_at": now}).Error
+}
+
+func (r *authRepository) DueTransferIDs(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	var ids []string
+	err := r.db.WithContext(ctx).Model(&model.DeviceTransfer{}).
+		Where("status = ? AND auto_approve_at <= ?", model.TransferPending, now).
+		Order("auto_approve_at").Limit(limit).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+func (r *authRepository) SetTransferPublicKey(ctx context.Context, id, publicKey string) error {
+	return r.db.WithContext(ctx).Model(&model.DeviceTransfer{}).
+		Where("id = ?", id).
+		Update("recipient_public_key", publicKey).Error
+}
+
+func (r *authRepository) SaveTransferPackage(ctx context.Context, transferID string, payload []byte, now time.Time) error {
+	// Approve hanya sekali per transfer (pending -> completed), tapi tetap timpa kalau ada: titipan
+	// terbaru yang berlaku.
+	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "transfer_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"payload", "created_at"}),
+	}).Create(&model.DeviceTransferPackage{TransferID: transferID, Payload: payload, CreatedAt: now}).Error
+}
+
+func (r *authRepository) FindTransferPackage(ctx context.Context, transferID string) ([]byte, error) {
+	var p model.DeviceTransferPackage
+	if err := r.db.WithContext(ctx).First(&p, "transfer_id = ?", transferID).Error; err != nil {
+		return nil, err
+	}
+	return p.Payload, nil
+}
+
+func (r *authRepository) HasTransferPackage(ctx context.Context, transferID string) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.DeviceTransferPackage{}).
+		Where("transfer_id = ?", transferID).Count(&n).Error
+	return n > 0, err
+}
+
+func (r *authRepository) DeleteTransferPackage(ctx context.Context, transferID string) error {
+	return r.db.WithContext(ctx).Where("transfer_id = ?", transferID).
+		Delete(&model.DeviceTransferPackage{}).Error
+}
+
+func (r *authRepository) DeleteTransferPackagesBefore(ctx context.Context, before time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Where("created_at < ?", before).Delete(&model.DeviceTransferPackage{})
+	return res.RowsAffected, res.Error
+}
+
+func (r *authRepository) EnqueueOutbox(ctx context.Context, item *model.NotificationOutbox) error {
+	_, err := NewOutboxRepository(r.db).Enqueue(ctx, r.db, item)
+	return err
 }

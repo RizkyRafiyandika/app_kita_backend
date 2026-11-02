@@ -8,5 +8,6 @@ type SharedItem struct {
 	Patient     *User     `gorm:"foreignKey:PatientID" json:"-"`
 	PublicLabel *string   `json:"public_label"`
 	IsActive    bool      `gorm:"not null;default:true" json:"is_active"`
+	Priority    *string   `gorm:"default:NORMAL" json:"priority,omitempty"`
 	UpdatedAt   time.Time `gorm:"not null" json:"updated_at"`
 }

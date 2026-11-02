@@ -30,8 +30,6 @@ func NewDeviceRepository(db *gorm.DB) DeviceRepository {
 
 func (r *deviceRepository) Upsert(ctx context.Context, data *model.Device) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Token yang sama bisa pindah ke device ID baru (mis. data app dihapus lalu
-		// daftar ulang). Lepas dari pemilik lamanya dulu supaya idx_device_token tidak bentrok.
 		if data.FCMToken != nil {
 			if err := tx.Model(&model.Device{}).
 				Where("fcm_token = ? AND id <> ?", *data.FCMToken, data.ID).
@@ -40,14 +38,16 @@ func (r *deviceRepository) Upsert(ctx context.Context, data *model.Device) error
 			}
 		}
 
-		// is_active sengaja tidak di-update: status aktif hanya diatur login dan
-		// "Pindahkan pengingat ke HP ini" (satu perangkat aktif per akun, §12.4).
+		cols := []string{
+			"user_id", "fcm_token", "app_version", "notif_enabled",
+			"exact_alarm_allowed", "capabilities", "last_seen_at",
+		}
+		if data.DeviceName != nil {
+			cols = append(cols, "device_name")
+		}
 		return tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "id"}},
-			DoUpdates: clause.AssignmentColumns([]string{
-				"user_id", "fcm_token", "app_version", "notif_enabled",
-				"exact_alarm_allowed", "capabilities", "last_seen_at",
-			}),
+			Columns:   []clause.Column{{Name: "id"}},
+			DoUpdates: clause.AssignmentColumns(cols),
 		}).Create(data).Error
 	})
 }

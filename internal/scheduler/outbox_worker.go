@@ -62,11 +62,17 @@ func (w *OutboxWorker) process(ctx context.Context, item *model.NotificationOutb
 		return
 	}
 
-	device, err := w.devices.FindActiveByUser(ctx, item.TargetUserID)
+	var (
+		device *model.Device
+		err    error
+	)
+	if item.TargetDeviceID != nil {
+		device, err = w.devices.FindByID(ctx, *item.TargetDeviceID)
+	} else {
+		device, err = w.devices.FindActiveByUser(ctx, item.TargetUserID)
+	}
 	if err != nil || device == nil || device.FCMToken == nil {
-		// Belum ada device/token aktif. Bukan kegagalan permanen -- backoff lalu coba lagi,
-		// device mungkin mendaftar belakangan.
-		w.fail(ctx, item, "tidak ada device aktif dengan fcm_token", now)
+		w.fail(ctx, item, "tidak ada device tujuan dengan fcm_token", now)
 		return
 	}
 	token := *device.FCMToken
@@ -83,10 +89,13 @@ func (w *OutboxWorker) process(ctx context.Context, item *model.NotificationOutb
 		if err := w.outbox.MarkSent(ctx, item.ID, now); err != nil {
 			slog.Error("outbox MarkSent gagal", "id", item.ID, "err", err)
 		}
+		if item.TargetDeviceID != nil && !device.IsActive {
+			if err := w.devices.ClearToken(ctx, token); err != nil {
+				slog.Error("outbox ClearToken (device nonaktif) gagal", "err", err)
+			}
+		}
 
 	case errors.Is(sendErr, notifier.ErrTokenGone):
-		// Token mati: hapus dari device supaya tidak dipakai lagi, lalu tandai terkirim --
-		// tidak ada gunanya retry ke token yang sudah pasti mati.
 		if err := w.devices.ClearToken(ctx, token); err != nil {
 			slog.Error("outbox ClearToken gagal", "err", err)
 		}

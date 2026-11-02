@@ -2,6 +2,7 @@ package service
 
 import (
 	"app-kita/internal/model"
+	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
 	"context"
 	"crypto/rand"
@@ -149,14 +150,18 @@ func (s *familyLinkService) Claim(ctx context.Context, observerID, code string) 
 		if err := tx.InsertAudit(ctx, auditRow(link.ID, &observerID, model.AuditClaim, nil, nil, now)); err != nil {
 			return err
 		}
+		msg := notifier.Render(ctx, model.TplLinkClaimed, notifier.Vars{"observer_name": observerName})
 		if err := tx.EnqueueOutbox(ctx, &model.NotificationOutbox{
 			ID:           newID(),
 			TargetUserID: link.PatientID,
 			DedupeKey:    "link_claimed:" + link.ID,
 			Payload: model.NotifPayload{
-				Title: "Permintaan memantau",
-				Body:  observerName + " ingin memantau kamu. Buka aplikasi untuk menyetujui atau menolak.",
-				Data:  map[string]string{"type": "link_claimed", "link_id": link.ID},
+				Title: msg.Title,
+				Body:  msg.Body,
+				Data: map[string]string{
+					"type": "link_claimed", "link_id": link.ID,
+					notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+				},
 			},
 		}); err != nil {
 			return err

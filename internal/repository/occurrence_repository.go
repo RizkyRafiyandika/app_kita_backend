@@ -97,24 +97,23 @@ func (r *occurrenceRepository) FindByID(ctx context.Context, id string) (*model.
 	return &data, nil
 }
 
-// sweepColumns: kolom SweepCandidate. Butuh alias o (occurrences), u (users), d (devices asal);
-// parameter pertama adalah CapabilityDeliveryState.
 const sweepColumns = `
 	o.id, o.patient_id, COALESCE(u.display_name, '') AS patient_name, o.local_label,
+	COALESCE(s.public_label, '') AS item_label, COALESCE(s.priority, 'NORMAL') AS priority,
 	o.due_at, o.window_min, o.notify_observer, o.acted_at, o.sync_requested_at, u.last_sync_at,
 	reported_status(o.outcome, o.delivery_state, o.due_at, o.window_min, u.last_sync_at) AS status,
 	COALESCE(? = ANY(d.capabilities), false) AS can_report`
 
+const sweepItemJoin = `LEFT JOIN shared_items s ON s.id = o.item_id AND s.patient_id = o.patient_id`
+
 func (r *occurrenceRepository) ClaimOverdue(ctx context.Context, asOf time.Time, limit int) ([]model.SweepCandidate, error) {
 	var rows []model.SweepCandidate
-	// Kondisi outcome + swept_at sama persis dengan predikat idx_occ_sweep supaya index parsialnya
-	// terpakai; "o.due_at < asOf" adalah batas yang bisa memakai index, sedangkan due_at + jendela
-	// adalah syarat sebenarnya. Baris yang sudah dikabarkan NO_REPORT diurus ClaimAwaitingReport.
 	err := r.db.WithContext(ctx).Raw(`
 		SELECT `+sweepColumns+`
 		FROM occurrences o
 		JOIN users u ON u.id = o.patient_id
 		LEFT JOIN devices d ON d.id = o.origin_device
+		`+sweepItemJoin+`
 		WHERE o.outcome IN ('NONE', 'SNOOZED') AND o.swept_at IS NULL
 		  AND o.no_report_at IS NULL
 		  AND o.due_at < ?
@@ -136,6 +135,7 @@ func (r *occurrenceRepository) ClaimAwaitingReport(ctx context.Context, limit in
 		FROM occurrences o
 		JOIN users u ON u.id = o.patient_id
 		LEFT JOIN devices d ON d.id = o.origin_device
+		`+sweepItemJoin+`
 		WHERE o.no_report_at IS NOT NULL AND o.swept_at IS NULL
 		ORDER BY o.due_at
 		LIMIT ?

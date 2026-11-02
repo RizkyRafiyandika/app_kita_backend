@@ -43,11 +43,13 @@ func TestSync_ValidBatch_ReachesRepo(t *testing.T) {
 
 func TestSync_InvalidRows_400BeforeRepo(t *testing.T) {
 	long := strings.Repeat("a", 101)
+	loud := "LOUD"
 	cases := map[string]func(r *model.SyncRequest){
 		"horizon lampau":       func(r *model.SyncRequest) { r.HorizonUntil = time.Now().Add(-time.Hour) },
 		"horizon terlalu jauh": func(r *model.SyncRequest) { r.HorizonUntil = time.Now().Add(365 * 24 * time.Hour) },
 		"item id":              func(r *model.SyncRequest) { r.Items = []model.SharedItem{{ID: "bukan-uuid"}} },
 		"label panjang":        func(r *model.SyncRequest) { r.Items = []model.SharedItem{{ID: uuid.NewString(), PublicLabel: &long}} },
+		"priority asing":       func(r *model.SyncRequest) { r.Items = []model.SharedItem{{ID: uuid.NewString(), Priority: &loud}} },
 		"occ id":               func(r *model.SyncRequest) { r.Occurrences[0].ID = "x" },
 		"item_id":              func(r *model.SyncRequest) { r.Occurrences[0].ItemID = "" },
 		"due_at kosong":        func(r *model.SyncRequest) { r.Occurrences[0].DueAt = time.Time{} },
@@ -58,6 +60,7 @@ func TestSync_InvalidRows_400BeforeRepo(t *testing.T) {
 		"outcome":              func(r *model.SyncRequest) { r.Occurrences[0].Outcome = "DONE" },
 		"rev negatif":          func(r *model.SyncRequest) { r.Occurrences[0].ClientRev = -1 },
 		"batch besar":          func(r *model.SyncRequest) { r.Occurrences = make([]model.Occurrence, 1001) },
+		"active_item_ids":      func(r *model.SyncRequest) { r.ActiveItemIDs = &[]string{"bukan-uuid"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

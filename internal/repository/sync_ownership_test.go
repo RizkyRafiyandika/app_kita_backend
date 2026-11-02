@@ -140,3 +140,90 @@ func TestSync_InactiveDevice_Rejected(t *testing.T) {
 		t.Fatalf("device milik akun lain: mau ErrDeviceInactive, dapat %v", err)
 	}
 }
+
+// Pasang ulang tanpa cadangan: HP mengirim daftar obat aktif yang baru. Obat lama yang tidak ada
+// di daftar dinonaktifkan, rencana dosis ke depannya dihapus, riwayat yang sudah terjadi tetap.
+func TestSync_ActiveItemIDs_PrunesOrphans(t *testing.T) {
+	tx := testdb.Tx(t, testdb.Open(t))
+	patient := testdb.User(t, tx)
+	dev := testdb.Device(t, tx, patient, time.Now())
+	other := testdb.User(t, tx)
+	otherDev := testdb.Device(t, tx, other, time.Now())
+
+	now := time.Now().UTC().Truncate(time.Second)
+	oldItem, keptItem, otherItem := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	plan := func(item string, due time.Time) model.Occurrence {
+		o := syncOcc(uuid.NewString(), item, due, model.OutcomeNone, 1)
+		o.DeliveryState = model.DeliveryUnknown
+		return o
+	}
+	pastOld := syncOcc(uuid.NewString(), oldItem, now.Add(-3*time.Hour), model.OutcomeTaken, 1)
+	futureOld := plan(oldItem, now.Add(3*time.Hour))
+	futureKept := plan(keptItem, now.Add(3*time.Hour))
+	futureOther := plan(otherItem, now.Add(3*time.Hour))
+
+	syncAs(t, tx, patient, dev,
+		[]model.SharedItem{{ID: oldItem, IsActive: true}, {ID: keptItem, IsActive: true}},
+		[]model.Occurrence{pastOld, futureOld, futureKept})
+	syncAs(t, tx, other, otherDev, []model.SharedItem{{ID: otherItem, IsActive: true}}, []model.Occurrence{futureOther})
+
+	newItem := uuid.NewString()
+	keep := []string{keptItem, newItem}
+	_, err := repository.NewSyncRepository(tx).Sync(context.Background(), repository.SyncInput{
+		PatientID: patient, DeviceID: dev, Now: now, HorizonUntil: now.Add(24 * time.Hour),
+		Items:         []model.SharedItem{{ID: newItem, IsActive: true}},
+		ActiveItemIDs: &keep,
+	})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	active := func(id string) bool {
+		var it model.SharedItem
+		tx.First(&it, "id = ?", id)
+		return it.IsActive
+	}
+	exists := func(id string) bool {
+		var n int64
+		tx.Model(&model.Occurrence{}).Where("id = ?", id).Count(&n)
+		return n == 1
+	}
+	if active(oldItem) || !active(keptItem) || !active(newItem) || !active(otherItem) {
+		t.Fatalf("status aktif salah: old=%v kept=%v new=%v other=%v",
+			active(oldItem), active(keptItem), active(newItem), active(otherItem))
+	}
+	if exists(futureOld.ID) {
+		t.Fatal("rencana dosis obat lama harus dihapus")
+	}
+	if !exists(pastOld.ID) || !exists(futureKept.ID) || !exists(futureOther.ID) {
+		t.Fatal("riwayat, rencana obat yang masih ada, dan data patient lain tidak boleh tersentuh")
+	}
+
+	// Daftar kosong: HP tidak punya obat aktif sama sekali.
+	empty := []string{}
+	if _, err := repository.NewSyncRepository(tx).Sync(context.Background(), repository.SyncInput{
+		PatientID: patient, DeviceID: dev, Now: now, HorizonUntil: now.Add(24 * time.Hour), ActiveItemIDs: &empty,
+	}); err != nil {
+		t.Fatalf("Sync kosong: %v", err)
+	}
+	if active(keptItem) || active(newItem) || exists(futureKept.ID) || !active(otherItem) {
+		t.Fatal("daftar kosong harus menonaktifkan semua obat patient ini saja")
+	}
+
+	// Akun kembali ke HP yang masih menyimpan obatnya: obat di daftar aktif hidup lagi.
+	back := []string{keptItem}
+	if _, err := repository.NewSyncRepository(tx).Sync(context.Background(), repository.SyncInput{
+		PatientID: patient, DeviceID: dev, Now: now, HorizonUntil: now.Add(24 * time.Hour), ActiveItemIDs: &back,
+	}); err != nil {
+		t.Fatalf("Sync kembali: %v", err)
+	}
+	if !active(keptItem) || active(newItem) || active(oldItem) {
+		t.Fatal("obat di daftar aktif harus aktif lagi, yang lain tetap nonaktif")
+	}
+
+	// nil (app versi lama): tidak ada yang dibersihkan.
+	revived := syncAs(t, tx, patient, dev, []model.SharedItem{{ID: keptItem, IsActive: true}}, nil)
+	if revived.Accepted != 1 || !active(keptItem) {
+		t.Fatal("tanpa active_item_ids, sync biasa tidak boleh membersihkan apa pun")
+	}
+}

@@ -44,6 +44,11 @@ func (s *deviceService) Register(ctx context.Context, userID, deviceID string, r
 		Capabilities:      caps,
 		LastSeenAt:        time.Now().UTC(),
 	}
+	if req.DeviceName != nil {
+		if name := truncateRunes(strings.TrimSpace(*req.DeviceName), model.MaxDeviceNameRunes); name != "" {
+			data.DeviceName = &name
+		}
+	}
 	// Token kosong = device terdaftar tapi belum bisa menerima push (mis. izin notifikasi ditolak).
 	if token := strings.TrimSpace(req.FCMToken); token != "" {
 		data.FCMToken = &token
@@ -73,6 +78,15 @@ func normalizeCapabilities(in []string) (model.StringArray, error) {
 		}
 	}
 	return out, nil
+}
+
+// truncateRunes memotong ke maksimal n karakter (bukan byte), aman untuk huruf non-ASCII.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }
 
 func appVersionOrDefault(v string) string {

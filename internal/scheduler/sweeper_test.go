@@ -183,9 +183,49 @@ func TestSweeper_Overdue_EnqueuesPerObserver_Missed(t *testing.T) {
 	if row.Payload.Data["type"] != model.StatusMissed {
 		t.Fatalf("type = %s, mau MISSED", row.Payload.Data["type"])
 	}
-	// §9.4: pesan MISSED menyebut nama Patient dan jamnya, bukan tuduhan "belum minum".
-	if row.Payload.Body != "Ibu belum menandai obat jam 07:00." {
+	// §9.4: pesan MISSED menyebut nama Patient dan jamnya, bukan tuduhan "belum minum". Judul
+	// diawali nama Patient karena Observer bisa memantau lebih dari satu orang.
+	if row.Payload.Title != "Ibu belum menandai obat 07:00" {
+		t.Fatalf("title = %q", row.Payload.Title)
+	}
+	if !strings.HasPrefix(row.Payload.Body, "Pengingat obat jam 07:00 sudah tampil di HP Ibu, tapi belum ditandai.") {
 		t.Fatalf("body = %q", row.Payload.Body)
+	}
+	if row.Payload.Data["priority"] != model.PriorityNormal || row.Payload.Data["channel"] != model.AndroidChannelFamilyAlert {
+		t.Fatalf("obat tanpa prioritas: priority NORMAL, channel family_alert; dapat %v", row.Payload.Data)
+	}
+}
+
+// Obat URGENT: varian template ".urgent", label obat ikut tampil, dan channel Android yang lebih
+// keras supaya keluarga cepat tahu.
+func TestSweeper_Overdue_UrgentItemUsesUrgentTemplate(t *testing.T) {
+	db := setupTestDB(t)
+	patient := seedUser(t, db, 7)
+	db.Exec(`UPDATE users SET display_name = 'Ibu' WHERE id = ?`, patient)
+	observer := seedUser(t, db, 7)
+	dev := seedDevice(t, db, patient, time.Now())
+	occID := seedOverdueOcc(t, db, patient, dev, model.DeliveryShown)
+	if err := db.Exec(`INSERT INTO shared_items (id, patient_id, public_label, priority)
+		SELECT item_id, patient_id, 'Obat jantung', 'URGENT' FROM occurrences WHERE id = ?`, occID).Error; err != nil {
+		t.Fatalf("seed shared_item: %v", err)
+	}
+	seedActiveLink(t, db, patient, observer)
+	t.Cleanup(func() { cleanupUsers(t, db, patient, observer) })
+
+	tick(t, scheduler.NewSweeper(db))
+
+	var row model.NotificationOutbox
+	if err := db.First(&row, "dedupe_key = ?", occID+":"+observer+":"+model.StatusMissed).Error; err != nil {
+		t.Fatalf("outbox MISSED tidak ditulis: %v", err)
+	}
+	if row.Payload.Title != "Penting: Ibu belum menandai obat 07:00" {
+		t.Fatalf("title = %q", row.Payload.Title)
+	}
+	if !strings.HasPrefix(row.Payload.Body, "Obat jantung ditandai penting.") {
+		t.Fatalf("body harus menyebut label obat: %q", row.Payload.Body)
+	}
+	if row.Payload.Data["priority"] != model.PriorityUrgent || row.Payload.Data["channel"] != model.AndroidChannelFamilyAlertUrgent {
+		t.Fatalf("obat URGENT: priority URGENT, channel family_alert_urgent; dapat %v", row.Payload.Data)
 	}
 }
 
@@ -357,7 +397,8 @@ func TestSweeper_ContactLost_StaleDevice(t *testing.T) {
 	if row.Payload.Data["device_id"] != dev {
 		t.Fatalf("device_id payload = %s, mau %s", row.Payload.Data["device_id"], dev)
 	}
-	if !strings.Contains(row.Payload.Body, "belum mengirim kabar") || row.Payload.Data["last_seen_at"] == "" {
+	if !strings.Contains(row.Payload.Title, "HP belum mengirim kabar") || !strings.Contains(row.Payload.Body, "lebih dari 12 jam") ||
+		row.Payload.Data["last_seen_at"] == "" || row.Payload.Data["channel"] != model.AndroidChannelFamilyAlert {
 		t.Fatalf("payload CONTACT_LOST kurang: %+v", row.Payload)
 	}
 }
@@ -491,8 +532,8 @@ func TestSweeper_NoAnswer_NoReportThenLateReport(t *testing.T) {
 	cases := []struct {
 		name, outcome, wantStatus, wantBody string
 	}{
-		{"ternyata diminum", model.OutcomeTaken, model.StatusTaken, "Kabar susulan: Ibu sudah menandai obat jam 07:00 diminum."},
-		{"memang terlewat", model.OutcomeNone, model.StatusMissed, "Kabar susulan: Ibu memang belum menandai obat jam 07:00."},
+		{"ternyata diminum", model.OutcomeTaken, model.StatusTaken, "Kabar susulan: obat jam 07:00 ditandai sudah diminum."},
+		{"memang terlewat", model.OutcomeNone, model.StatusMissed, "Kabar susulan: pengingat obat jam 07:00 sudah tampil, tapi memang belum ditandai."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -515,7 +556,7 @@ func TestSweeper_NoAnswer_NoReportThenLateReport(t *testing.T) {
 			if err := db.First(&noReport, "dedupe_key = ?", occID+":"+observer+":"+model.NotifNoReport).Error; err != nil {
 				t.Fatalf("NO_REPORT harus ditulis setelah masa tunggu: %v", err)
 			}
-			if !strings.HasPrefix(noReport.Payload.Body, "Belum ada kabar dari HP Ibu untuk obat jam 07:00.") ||
+			if !strings.HasPrefix(noReport.Payload.Body, "HP Ibu belum mengirim kabar untuk obat jam 07:00.") ||
 				noReport.Payload.Data["last_sync_at"] == "" {
 				t.Fatalf("payload NO_REPORT kurang: %+v", noReport.Payload)
 			}

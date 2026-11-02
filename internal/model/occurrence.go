@@ -41,14 +41,12 @@ type Occurrence struct {
 	ClientRev      int64      `gorm:"not null;default:0" json:"client_rev"`
 }
 
-// SweepCandidate: occurrence yang jendelanya sudah lewat dan belum ditimbang sweeper (§12.5).
-// Status dari reported_status() -- occurrence_status() ditambah kesegaran data (NO_REPORT kalau
-// HP belum sync sejak jendela tutup). CanReport = device asalnya mendukung
-// CapabilityDeliveryState (§9.4).
 type SweepCandidate struct {
 	ID              string     `gorm:"column:id"`
 	PatientID       string     `gorm:"column:patient_id"`
 	PatientName     string     `gorm:"column:patient_name"`
+	ItemLabel       string     `gorm:"column:item_label"`
+	Priority        string     `gorm:"column:priority"`
 	LocalLabel      string     `gorm:"column:local_label"`
 	DueAt           time.Time  `gorm:"column:due_at"`
 	WindowMin       int        `gorm:"column:window_min"`
@@ -60,13 +58,10 @@ type SweepCandidate struct {
 	LastSyncAt      *time.Time `gorm:"column:last_sync_at"`
 }
 
-// ClosedAt: saat jendela dosis tutup.
 func (c *SweepCandidate) ClosedAt() time.Time {
 	return c.DueAt.Add(time.Duration(c.WindowMin) * time.Minute)
 }
 
-// ObservedOccurrence: satu occurrence seperti dilihat Observer. Status dihitung oleh
-// occurrence_status() saat dibaca (§6.1); public_label dari shared_items milik patient yang sama.
 type ObservedOccurrence struct {
 	ID          string    `gorm:"column:id"`
 	ItemID      string    `gorm:"column:item_id"`

@@ -25,8 +25,7 @@ func main() {
 	// Log terstruktur JSON ke stdout -- bisa diparse agregator log, dan tiap baris http punya
 	// request_id untuk korelasi (lihat middleware.AccessLog).
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-
-	app := fiber.New()
+	app := fiber.New(fiber.Config{BodyLimit: 4 * 1024 * 1024})
 
 	// Middleware global, urut: id korelasi dulu, lalu recover (menangkap panic handler), lalu
 	// access log (mencatat status akhir termasuk 500 dari recover).
@@ -35,6 +34,7 @@ func main() {
 	app.Use(middleware.AccessLog())
 
 	db := config.ConnectDB()
+	notifier.UseTemplateSource(repository.NewNotificationTemplateRepository(db))
 
 	notif := notifier.NewFCM(config.InitFirebase())
 	jwtCfg := config.LoadJWT()
@@ -50,10 +50,13 @@ func main() {
 		notif,
 	)
 	manageSvc := service.NewManageService(repository.NewManageRepository(db), repository.NewFamilyLinkRepository(db))
+	transferSvc := service.NewDeviceTransferService(repository.NewAuthRepository(db), service.DeviceTransferConfig{})
 	janitor := scheduler.NewJanitor(
 		scheduler.JanitorJob{Name: "expire_proposals", Run: manageSvc.ExpireOverdue},
 		scheduler.JanitorJob{Name: "purge_deleted_accounts",
 			Run: service.NewAccountService(repository.NewAccountRepository(db)).PurgeDeleted},
+		scheduler.JanitorJob{Name: "auto_approve_device_transfers", Run: transferSvc.AutoApproveDue},
+		scheduler.JanitorJob{Name: "purge_device_transfer_packages", Run: transferSvc.PurgeExpiredPackages},
 	)
 	go sweeper.Start(bg, 60*time.Second)
 	go worker.Start(bg, 10*time.Second)

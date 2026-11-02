@@ -12,7 +12,7 @@ Titik masuk dokumentasi backend. Satu dokumen per fitur, dan setiap dokumen ditu
 | [prd-v2-audit.md](prd-v2-audit.md) | **Hasil cek kesesuaian dengan PRD v2**: temuan, perbaikannya, dan yang masih terbuka | semua | 1–11 |
 | [auth.md](auth.md) | Register, login, sesi hybrid (JWT + refresh token), satu perangkat aktif, hapus akun | §5.2, §12.4, §12.6, §13.3 | 4 |
 | [sync.md](sync.md) | Data naik dari HP Patient: `shared_items`, `occurrences`, status turunan | §5.2, §6.1, §6.3, §12.4, §14.9 | 2, 5 |
-| [notification.md](notification.md) | Device + token FCM, sweeper MISSED/UNREMINDED/NO_REPORT/CONTACT_LOST, `sync_request` + kabar susulan, outbox worker | §9.4, §12.5, §14.10 | 6, 7 |
+| [notification.md](notification.md) | Device + token FCM, sweeper MISSED/UNREMINDED/NO_REPORT/CONTACT_LOST, `sync_request` + kabar susulan, outbox worker, template notifikasi di DB | §9.4, §12.5, §14.10 | 6, 7 |
 | [family-link.md](family-link.md) | Undang, klaim, setujui, level izin, cabut; layar Observer | §9.4, §12.1–12.3, §12.6, §12.7, §14.7, §14.8 | 8, 9 |
 | [manage.md](manage.md) | Penanggung Jawab: PIN step-up, proposal perubahan | §6.4, §12.3, §14.11 | 11 |
 | [canary.md](canary.md) | Alarm kenari, `/admin/reliability`, `/admin/metrics`, request id + log | §8.6, §17 | 10 |
@@ -60,7 +60,7 @@ hanya ada di log server (cari lewat `request_id`).
 | Tingkat | Middleware | Berlaku untuk |
 |---|---|---|
 | Publik | `RequireDeviceID` | register, login, refresh |
-| Bearer | + `RequireAuth` (JWT, tanpa DB) | `/me` (GET), `/observed*`, `/canary`, `/auth/logout` |
+| Bearer | + `RequireAuth` (JWT, tanpa DB) | `/me` (GET), `/observed*`, `/canary`, `/notification-templates`, `/auth/logout` |
 | Bearer + sesi aktif | + `RequireActiveSession` (1 lookup DB) | semua aksi yang mengubah data atau memicu efek keluar |
 | Admin | `RequireAdminKey` | `/api/v1/admin/*` |
 
@@ -79,10 +79,17 @@ Penjelasan lengkap di [auth.md §1.9](auth.md#19-revoke-tiga-lapis).
 | POST | `/api/v1/auth/refresh` | publik | [auth](auth.md) |
 | POST | `/api/v1/auth/logout` | Bearer | [auth](auth.md) |
 | POST | `/api/v1/auth/logout-all` | Bearer + sesi | [auth](auth.md) |
-| GET | `/api/v1/me` | Bearer | [auth](auth.md) |
+| POST | `/api/v1/auth/password` | Bearer + sesi | [auth §3.6](auth.md#36-ganti-password) (ganti password) |
+| GET | `/api/v1/me` | Bearer | [auth §3.5](auth.md#35-get-me) (profil + status device) |
 | DELETE | `/api/v1/me` | Bearer + sesi | [auth](auth.md) (hapus akun) |
 | POST | `/api/v1/devices` | Bearer + sesi | [notification](notification.md) |
-| POST | `/api/v1/devices/activate` | Bearer + sesi | [auth](auth.md) (pindahkan pengingat ke HP ini) |
+| POST | `/api/v1/devices/activate` | Bearer + sesi | [auth](auth.md) (hanya kalau tidak ada HP aktif lain) |
+| POST | `/api/v1/devices/transfer` | Bearer + sesi | [auth §3.7](auth.md#37-pindah-hp) (HP baru minta pindah) |
+| GET | `/api/v1/devices/transfer/incoming` | Bearer + sesi | [auth §3.7](auth.md#37-pindah-hp) (HP lama) |
+| GET | `/api/v1/devices/transfer/:id` | Bearer + sesi | [auth §3.7](auth.md#37-pindah-hp) |
+| POST | `/api/v1/devices/transfer/:id/approve` | Bearer + sesi | [auth §3.7](auth.md#37-pindah-hp) (HP asal) |
+| POST | `/api/v1/devices/transfer/:id/reject` | Bearer + sesi | [auth §3.7](auth.md#37-pindah-hp) (HP asal) |
+| POST | `/api/v1/devices/transfer/:id/cancel` | Bearer + sesi | [auth §3.7](auth.md#37-pindah-hp) (HP tujuan) |
 | POST | `/api/v1/sync` | Bearer + sesi | [sync](sync.md) |
 | POST | `/api/v1/links/invite` | Bearer + sesi | [family-link](family-link.md) |
 | POST | `/api/v1/links/claim` | Bearer + sesi | [family-link](family-link.md) |
@@ -100,13 +107,14 @@ Penjelasan lengkap di [auth.md §1.9](auth.md#19-revoke-tiga-lapis).
 | GET | `/api/v1/proposals/pending` | Bearer + sesi | [manage](manage.md) |
 | PATCH | `/api/v1/proposals/:id` | Bearer + sesi | [manage](manage.md) |
 | POST | `/api/v1/canary` | Bearer | [canary](canary.md) |
+| GET | `/api/v1/notification-templates?channel=` | Bearer | [notification §10](notification.md#10-template-notifikasi) |
 | GET | `/api/v1/admin/reliability` | Admin | [canary](canary.md) |
 | GET | `/api/v1/admin/metrics` | Admin | [canary](canary.md) |
 
 Endpoint uji coba FCM (`POST /api/v1/devices/:id/notifications`, `POST /api/send-notification`)
 hanya terpasang kalau `ENABLE_DEBUG_ENDPOINTS=true` ([notification.md §7](notification.md#7-endpoint-uji-coba)).
 
-**Rate limit** terpasang di `/auth/*`, `DELETE /me`, dan `/links/claim`
+**Rate limit** terpasang di `/auth/*`, `DELETE /me`, `POST /devices/transfer`, dan `/links/claim`
 (lihat [routes.go](../internal/routes/routes.go)). Melewati batas → `429 rate_limited` dengan
 header `Retry-After`. PIN Penanggung Jawab punya rate limit sendiri di DB ([manage.md](manage.md)).
 
@@ -151,6 +159,8 @@ Semua lewat goose ([migrations/](../migrations/)), bukan `AutoMigrate`.
 | 00017 | `users.deleted_at` |
 | 00018 | `canary_pings.fired_at`/`drift_ms` boleh NULL (kenari terlewat) |
 | 00019 | `occurrences.sync_requested_at`, `no_report_at` + fungsi `reported_status()` (kesimpulan hanya dari data segar) |
+| 00021 | `notification_templates` + seed semua teks notifikasi (push & local) |
+| 00022 | `shared_items.priority` (`NORMAL`/`IMPORTANT`/`URGENT`) |
 
 ---
 

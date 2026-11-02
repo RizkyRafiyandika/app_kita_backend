@@ -56,6 +56,8 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	deleteAccountRule := ratelimit.RuleFromWindow(5, 15*time.Minute) // tebakan password lewat DELETE /me
 	claimIPRule := ratelimit.RuleFromWindow(5, time.Minute)          // §12.2
 	claimUserRule := ratelimit.RuleFromWindow(20, time.Hour)         // §12.2
+	transferRule := ratelimit.RuleFromWindow(5, time.Hour)           // permintaan pindah HP
+	passwordRule := ratelimit.RuleFromWindow(5, 15*time.Minute)      // tebakan password lama
 
 	auth := api.Group("/auth")
 	auth.Post("/register", middleware.LimitByIP(limiter, "register", registerRule), authHandler.Register)
@@ -67,9 +69,8 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	auth.Post("/refresh", middleware.LimitByIP(limiter, "refresh", refreshRule), authHandler.Refresh)
 	auth.Post("/logout", requireAuth, middleware.LimitByUser(limiter, "logout", logoutRule), authHandler.Logout)
 	auth.Post("/logout-all", requireAuth, middleware.LimitByUser(limiter, "logout-all", logoutAllRule), requireActiveSession, authHandler.LogoutAll)
+	auth.Post("/password", requireAuth, middleware.LimitByUser(limiter, "password", passwordRule), requireActiveSession, authHandler.ChangePassword)
 	api.Get("/me", requireAuth, authHandler.Me)
-
-	// Hapus akun (§12.6): konfirmasi password + sesi aktif.
 	accountHandler := handler.NewAccountHandler(service.NewAccountService(repository.NewAccountRepository(db)))
 	api.Delete("/me", requireAuth, middleware.LimitByUser(limiter, "delete-account", deleteAccountRule),
 		requireActiveSession, accountHandler.Delete)
@@ -81,7 +82,20 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 
 	devices := api.Group("/devices", requireAuth, requireActiveSession)
 	devices.Post("/", deviceHandler.Register)
-	devices.Post("/activate", authHandler.ActivateDevice) // satu perangkat aktif per akun (§12.4)
+	devices.Post("/activate", authHandler.ActivateDevice) // hanya kalau belum aktif di HP lain (§12.4)
+
+	// Pindah HP dengan persetujuan HP lama (auth.md §1.11). /incoming didaftarkan sebelum /:id.
+	transferHandler := handler.NewDeviceTransferHandler(
+		service.NewDeviceTransferService(repository.NewAuthRepository(db), service.DeviceTransferConfig{}))
+	devices.Post("/transfer", middleware.LimitByUser(limiter, "device-transfer", transferRule), transferHandler.Request)
+	devices.Get("/transfer/incoming", transferHandler.Incoming)
+	devices.Get("/transfer/:id", transferHandler.Get)
+	devices.Post("/transfer/:id/approve", transferHandler.Approve)
+	devices.Post("/transfer/:id/reject", transferHandler.Reject)
+	devices.Post("/transfer/:id/cancel", transferHandler.Cancel)
+	// Data obat yang ikut pindah (ciphertext untuk HP tujuan; server tidak bisa membukanya).
+	devices.Get("/transfer/:id/package", transferHandler.Package)
+	devices.Delete("/transfer/:id/package", transferHandler.AckPackage)
 
 	// Sync push-only dari HP Patient (§12.4, §14.9).
 	syncHandler := handler.NewSyncHandler(service.NewSyncService(repository.NewSyncRepository(db)))
@@ -120,6 +134,12 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 
 	// Alarm kenari (§8.6).
 	api.Post("/canary", requireAuth, canaryHandler.Ingest)
+
+	// Template teks notifikasi (docs/notification.md §10). App mengambil channel=local untuk
+	// pengingat yang dirender di HP. Cukup JWT: isinya bukan data pengguna.
+	templateHandler := handler.NewNotificationTemplateHandler(
+		service.NewNotificationTemplateService(repository.NewNotificationTemplateRepository(db)))
+	api.Get("/notification-templates", requireAuth, templateHandler.List)
 
 	// Penanggung Jawab (§6.4, §14.11): PIN step-up + proposal.
 	api.Post("/manage-pin", requireAuth, requireActiveSession, manageHandler.SetPin)

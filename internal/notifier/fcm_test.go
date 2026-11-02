@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// Tanpa judul dan isi: data message (tidak tampil, langsung ke onMessageReceived), prioritas
-// tinggi, dan TTL diteruskan supaya FCM membuangnya kalau HP tidak terjangkau.
 func TestBuildMessage_DataOnly(t *testing.T) {
 	m := buildMessage("tok", Message{Data: map[string]string{"type": "sync_request"}, TTL: 10 * time.Minute})
 
@@ -32,5 +30,24 @@ func TestBuildMessage_VisibleNotification(t *testing.T) {
 	}
 	if m.Android == nil || m.Android.Priority != "high" || m.Android.TTL != nil {
 		t.Fatalf("tanpa TTL dari pemanggil, pakai default FCM: %+v", m.Android)
+	}
+}
+
+func TestBuildMessage_AndroidChannelFromData(t *testing.T) {
+	m := buildMessage("tok", Message{
+		Title: "Penting: Ibu belum menandai obat 07:00", Body: "x",
+		Data: map[string]string{DataKeyChannel: "family_alert_urgent", DataKeyPriority: "URGENT"},
+	})
+	if m.Android.Notification == nil || m.Android.Notification.ChannelID != "family_alert_urgent" {
+		t.Fatalf("channel Android salah: %+v", m.Android.Notification)
+	}
+	if m.Android.Priority != "high" {
+		t.Fatalf("prioritas high harus tetap: %+v", m.Android)
+	}
+
+	// Data message tidak punya blok notifikasi, jadi channel diabaikan.
+	dm := buildMessage("tok", Message{Data: map[string]string{DataKeyChannel: "family_alert"}})
+	if dm.Android.Notification != nil {
+		t.Fatalf("data message tidak boleh punya AndroidNotification: %+v", dm.Android.Notification)
 	}
 }

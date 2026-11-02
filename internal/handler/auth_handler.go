@@ -102,6 +102,20 @@ func (h *AuthHandler) ActivateDevice(c fiber.Ctx) error {
 	})
 }
 
+func (h *AuthHandler) ChangePassword(c fiber.Ctx) error {
+	var req model.ChangePasswordRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return badBody(c)
+	}
+	if err := h.service.ChangePassword(c.Context(), middleware.CurrentUser(c), &req); err != nil {
+		return authError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status":  "success",
+		"message": "Password diganti. HP lain yang masih masuk sudah dikeluarkan.",
+	})
+}
+
 func (h *AuthHandler) JWKS(c fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "public, max-age=300")
 	return c.JSON(h.jwks)
@@ -119,6 +133,10 @@ func tokenResponse(c fiber.Ctx, status int, message string, data any) error {
 }
 
 func authError(c fiber.Ctx, err error) error {
+	// Sesi dicabut dengan alasan (session_moved, session_password_changed, token_reused).
+	if code, ok := authn.RevokedCode(err); ok {
+		return middleware.Unauthorized(c, code, err.Error())
+	}
 	switch {
 	case errors.Is(err, service.ErrValidation):
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -132,10 +150,30 @@ func authError(c fiber.Ctx, err error) error {
 			"code":    "email_taken",
 			"message": err.Error(),
 		})
+	case errors.Is(err, service.ErrUsernameTaken):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"status":  "error",
+			"code":    "username_taken",
+			"message": err.Error(),
+		})
 	case errors.Is(err, service.ErrInvalidCredentials):
 		return middleware.Unauthorized(c, "invalid_credentials", err.Error())
-	case errors.Is(err, service.ErrTokenReused):
-		return middleware.Unauthorized(c, "token_reused", err.Error())
+	case errors.Is(err, service.ErrPasswordWrong):
+		// 403 seperti DELETE /me: 401 dicadangkan untuk masalah token supaya authenticator
+		// klien tidak mencoba refresh.
+		return jsonErr(c, fiber.StatusForbidden, "password_wrong", "Password salah")
+	case errors.Is(err, service.ErrTransferRequired):
+		return jsonErr(c, fiber.StatusConflict, "transfer_required", err.Error())
+	case errors.Is(err, service.ErrAlreadyActive):
+		return jsonErr(c, fiber.StatusConflict, "already_active", err.Error())
+	case errors.Is(err, service.ErrTransferNotFound):
+		return jsonErr(c, fiber.StatusNotFound, "transfer_not_found", err.Error())
+	case errors.Is(err, service.ErrTransferNotPending):
+		return jsonErr(c, fiber.StatusConflict, "transfer_not_pending", err.Error())
+	case errors.Is(err, service.ErrPackageTooLarge):
+		return jsonErr(c, fiber.StatusRequestEntityTooLarge, "package_too_large", err.Error())
+	case errors.Is(err, service.ErrPackageNotFound):
+		return jsonErr(c, fiber.StatusNotFound, "package_not_found", err.Error())
 	case errors.Is(err, authn.ErrTokenExpired):
 		return middleware.Unauthorized(c, "token_expired", err.Error())
 	case errors.Is(err, authn.ErrTokenInvalid):

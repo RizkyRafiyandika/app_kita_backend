@@ -70,6 +70,9 @@ func Unauthorized(c fiber.Ctx, code, message string) error {
 }
 
 func authFailure(c fiber.Ctx, err error) error {
+	if code, ok := authn.RevokedCode(err); ok {
+		return Unauthorized(c, code, err.Error())
+	}
 	switch {
 	case errors.Is(err, authn.ErrTokenExpired):
 		return Unauthorized(c, "token_expired", err.Error())

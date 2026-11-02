@@ -2,14 +2,13 @@ package scheduler
 
 import (
 	"app-kita/internal/model"
+	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
 	"context"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -18,19 +17,8 @@ import (
 const (
 	contactLostThreshold = 12 * time.Hour
 
-	// sweepBatch: occurrence maksimal yang ditimbang per tick. Sisa antrean diambil tick
-	// berikutnya (60 detik), jadi unggah awal 30 hari ke belakang tidak membuat satu transaksi
-	// raksasa.
-	sweepBatch = 500
-
-	// alertMaxAge: dosis yang jendelanya tutup lebih lama dari ini tetap ditimbang (swept_at
-	// diisi) tapi TIDAK dikabarkan. Contoh: unggah awal membawa riwayat 30 hari ke belakang
-	// (§14.6); keluarga tidak boleh dibanjiri 90 notifikasi tentang bulan lalu.
-	alertMaxAge = 24 * time.Hour
-
-	// syncRequestGrace: lama sweeper menunggu HP menjawab sync_request sebelum mengabarkan
-	// "belum ada kabar". Jendela tutup -> minta sync (<= 1 tick) -> tunggu ini -> kabar pertama ke
-	// keluarga tetap di bawah target 15 menit (§17). Juga dipakai sebagai TTL sync_request.
+	sweepBatch       = 500
+	alertMaxAge      = 24 * time.Hour
 	syncRequestGrace = 10 * time.Minute
 )
 
@@ -48,8 +36,6 @@ func NewSweeper(db *gorm.DB) *Sweeper {
 
 func (s *Sweeper) SetNow(fn func() time.Time) { s.now = fn }
 
-// Tick menjalankan satu putaran sweeper dalam satu transaksi dan mengembalikan jumlah notifikasi
-// BARU yang ditulis ke outbox (yang ditolak dedupe tidak dihitung).
 func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 	now := s.now()
 	enqueued := 0
@@ -70,11 +56,6 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 			return err
 		}
 
-		// --- Bagian 1: dosis overdue ---
-		// Server hanya boleh menyimpulkan dari data yang segar (P2): reported_status() memberi
-		// NO_REPORT selama HP belum sync sejak jendela tutup. Data segar -> MISSED/UNREMINDED.
-		// Data basi -> minta HP sync dulu; tanpa jawaban dalam syncRequestGrace -> "belum ada
-		// kabar" ke keluarga, lalu tunggu data susulan (Bagian 2).
 		candidates, err := occRepo.ClaimOverdue(ctx, now, sweepBatch)
 		if err != nil {
 			return fmt.Errorf("cari overdue: %w", err)
@@ -109,7 +90,7 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 			switch {
 			case c.Status != model.StatusNoReport: // data segar: boleh menyimpulkan
 				for _, observerID := range observers {
-					if err := enqueue(buildOverdueItem(c, observerID)); err != nil {
+					if err := enqueue(buildOverdueItem(ctx, c, observerID)); err != nil {
 						return fmt.Errorf("enqueue overdue occ %s obs %s: %w", c.ID, observerID, err)
 					}
 				}
@@ -126,7 +107,7 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 
 			case !now.Before(c.SyncRequestedAt.Add(syncRequestGrace)): // HP tidak menjawab
 				for _, observerID := range observers {
-					if err := enqueue(buildNoReportItem(c, observerID)); err != nil {
+					if err := enqueue(buildNoReportItem(ctx, c, observerID)); err != nil {
 						return fmt.Errorf("enqueue no_report occ %s obs %s: %w", c.ID, observerID, err)
 					}
 				}
@@ -165,7 +146,7 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 				return fmt.Errorf("cari observer occ %s: %w", c.ID, err)
 			}
 			for _, observerID := range observers {
-				if err := enqueue(buildLateReportItem(c, observerID)); err != nil {
+				if err := enqueue(buildLateReportItem(ctx, c, observerID)); err != nil {
 					return fmt.Errorf("enqueue late_report occ %s obs %s: %w", c.ID, observerID, err)
 				}
 			}
@@ -194,7 +175,7 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 				return fmt.Errorf("nama patient device %s: %w", dev.ID, err)
 			}
 			for _, observerID := range observers {
-				if err := enqueue(buildContactLostItem(dev, name, observerID, now)); err != nil {
+				if err := enqueue(buildContactLostItem(ctx, dev, name, observerID, now)); err != nil {
 					return fmt.Errorf("enqueue contact_lost dev %s obs %s: %w", dev.ID, observerID, err)
 				}
 			}
@@ -224,30 +205,49 @@ func cachedObservers(ctx context.Context, links repository.FamilyLinkRepository)
 	}
 }
 
+// Teks semua notifikasi ke keluarga diambil dari notification_templates (notifier.Render), bukan
+// ditulis di sini. Judul selalu diawali nama Patient: Observer bisa memantau lebih dari satu orang.
+
+// doseVars: placeholder template dosis.
+func doseVars(c *model.SweepCandidate) notifier.Vars {
+	return notifier.Vars{
+		"patient_name": nameOrDefault(c.PatientName),
+		"item_label":   labelOrDefault(c.ItemLabel),
+		"local_label":  c.LocalLabel,
+	}
+}
+
+// alertData: data FCM bersama untuk notifikasi dosis ke keluarga. priority + channel dipakai app
+// (dan sistem Android saat app di background) untuk memilih channel yang lebih keras untuk URGENT.
+func alertData(c *model.SweepCandidate, typ string) map[string]string {
+	priority := priorityOrDefault(c.Priority)
+	return map[string]string{
+		"occurrence_id":          c.ID,
+		"patient_id":             c.PatientID,
+		"type":                   typ,
+		notifier.DataKeyPriority: priority,
+		notifier.DataKeyChannel:  model.AlertChannel(priority),
+	}
+}
+
 // buildOverdueItem membentuk notifikasi untuk Observer tentang satu dosis overdue. Pesan
 // membedakan MISSED (alarm tampil, tidak ditandai) dari UNREMINDED (alarm gagal tampil) -- §9.4.
-// UNREMINDED eksplisit menyebut HP-nya, bukan orangnya.
-func buildOverdueItem(c *model.SweepCandidate, observerID string) *model.NotificationOutbox {
-	name := nameOrDefault(c.PatientName)
-	var body string
-	if c.Status == model.StatusMissed {
-		body = capitalize(name) + " belum menandai obat jam " + c.LocalLabel + "."
-	} else {
-		body = "Pengingat di HP " + name + " gagal muncul jam " + c.LocalLabel + "."
+// UNREMINDED eksplisit menyebut HP-nya, bukan orangnya. Obat URGENT memakai varian ".urgent".
+func buildOverdueItem(ctx context.Context, c *model.SweepCandidate, observerID string) *model.NotificationOutbox {
+	key := model.TplDoseMissed
+	if c.Status == model.StatusUnreminded {
+		key = model.TplDoseUnreminded
 	}
+	msg := notifier.RenderForPriority(ctx, key, c.Priority, doseVars(c))
 	return &model.NotificationOutbox{
 		ID:           uuid.Must(uuid.NewV7()).String(),
 		TargetUserID: observerID,
 		// dedupe per (occurrence, observer, jenis) -- §14.10.
 		DedupeKey: c.ID + ":" + observerID + ":" + c.Status,
 		Payload: model.NotifPayload{
-			Title: "Kabar obat " + name,
-			Body:  body,
-			Data: map[string]string{
-				"occurrence_id": c.ID,
-				"patient_id":    c.PatientID,
-				"type":          c.Status,
-			},
+			Title: msg.Title,
+			Body:  msg.Body,
+			Data:  alertData(c, c.Status),
 		},
 	}
 }
@@ -279,13 +279,9 @@ func buildSyncRequestItem(c *model.SweepCandidate) *model.NotificationOutbox {
 // buildNoReportItem: jendela tutup, HP tidak menjawab. Bukan tuduhan dan bukan "gagal": server
 // memang belum tahu (§9.4, P2). last_sync_at dikirim lewat data supaya klien memformatnya di zona
 // Observer.
-func buildNoReportItem(c *model.SweepCandidate, observerID string) *model.NotificationOutbox {
-	name := nameOrDefault(c.PatientName)
-	data := map[string]string{
-		"occurrence_id": c.ID,
-		"patient_id":    c.PatientID,
-		"type":          model.NotifNoReport,
-	}
+func buildNoReportItem(ctx context.Context, c *model.SweepCandidate, observerID string) *model.NotificationOutbox {
+	msg := notifier.RenderForPriority(ctx, model.TplDoseNoReport, c.Priority, doseVars(c))
+	data := alertData(c, model.NotifNoReport)
 	if c.LastSyncAt != nil {
 		data["last_sync_at"] = c.LastSyncAt.UTC().Format(time.RFC3339)
 	}
@@ -294,34 +290,30 @@ func buildNoReportItem(c *model.SweepCandidate, observerID string) *model.Notifi
 		TargetUserID: observerID,
 		DedupeKey:    c.ID + ":" + observerID + ":" + model.NotifNoReport,
 		Payload: model.NotifPayload{
-			Title: "Kabar obat " + name,
-			Body: "Belum ada kabar dari HP " + name + " untuk obat jam " + c.LocalLabel +
-				". Mungkin HP-nya sedang offline; kabar menyusul saat tersambung.",
-			Data: data,
+			Title: msg.Title,
+			Body:  msg.Body,
+			Data:  data,
 		},
 	}
 }
 
+// lateReportKeys: kabar susulan setelah NO_REPORT, satu template per status sebenarnya.
+var lateReportKeys = map[string]string{
+	model.StatusTaken:      model.TplDoseLateReportTaken,
+	model.StatusSkipped:    model.TplDoseLateReportSkipped,
+	model.StatusMissed:     model.TplDoseLateReportMissed,
+	model.StatusUnreminded: model.TplDoseLateReportUnreminded,
+}
+
 // buildLateReportItem: kabar susulan setelah NO_REPORT, berisi status sebenarnya.
-func buildLateReportItem(c *model.SweepCandidate, observerID string) *model.NotificationOutbox {
-	name := nameOrDefault(c.PatientName)
-	var body string
-	switch c.Status {
-	case model.StatusTaken:
-		body = "Kabar susulan: " + name + " sudah menandai obat jam " + c.LocalLabel + " diminum."
-	case model.StatusSkipped:
-		body = "Kabar susulan: " + name + " menandai obat jam " + c.LocalLabel + " dilewati."
-	case model.StatusMissed:
-		body = "Kabar susulan: " + name + " memang belum menandai obat jam " + c.LocalLabel + "."
-	default: // UNREMINDED
-		body = "Kabar susulan: pengingat obat jam " + c.LocalLabel + " di HP " + name + " gagal muncul."
+func buildLateReportItem(ctx context.Context, c *model.SweepCandidate, observerID string) *model.NotificationOutbox {
+	key, ok := lateReportKeys[c.Status]
+	if !ok {
+		key = model.TplDoseLateReportUnreminded
 	}
-	data := map[string]string{
-		"occurrence_id": c.ID,
-		"patient_id":    c.PatientID,
-		"type":          model.NotifLateReport,
-		"status":        c.Status,
-	}
+	msg := notifier.RenderForPriority(ctx, key, c.Priority, doseVars(c))
+	data := alertData(c, model.NotifLateReport)
+	data["status"] = c.Status
 	if c.ActedAt != nil {
 		data["acted_at"] = c.ActedAt.UTC().Format(time.RFC3339)
 	}
@@ -330,29 +322,31 @@ func buildLateReportItem(c *model.SweepCandidate, observerID string) *model.Noti
 		TargetUserID: observerID,
 		DedupeKey:    c.ID + ":" + observerID + ":" + model.NotifLateReport,
 		Payload: model.NotifPayload{
-			Title: "Kabar obat " + name,
-			Body:  body,
+			Title: msg.Title,
+			Body:  msg.Body,
 			Data:  data,
 		},
 	}
 }
 
-func buildContactLostItem(dev *model.Device, patientName, observerID string, now time.Time) *model.NotificationOutbox {
+func buildContactLostItem(ctx context.Context, dev *model.Device, patientName, observerID string, now time.Time) *model.NotificationOutbox {
 	day := now.Format("2006-01-02")
-	name := nameOrDefault(patientName)
+	msg := notifier.Render(ctx, model.TplDeviceContactLost, notifier.Vars{"patient_name": nameOrDefault(patientName)})
 	return &model.NotificationOutbox{
 		ID:           uuid.Must(uuid.NewV7()).String(),
 		TargetUserID: observerID,
 		DedupeKey:    "contact_lost:" + dev.ID + ":" + observerID + ":" + day,
 		Payload: model.NotifPayload{
-			Title: "HP " + name + " belum terhubung",
+			Title: msg.Title,
+			Body:  msg.Body,
 			// Jam terakhir terlihat dikirim lewat data supaya klien memformatnya di zona Observer.
-			Body: "HP " + name + " belum mengirim kabar lebih dari 12 jam.",
 			Data: map[string]string{
-				"device_id":    dev.ID,
-				"patient_id":   dev.UserID,
-				"last_seen_at": dev.LastSeenAt.UTC().Format(time.RFC3339),
-				"type":         model.ContactLost,
+				"device_id":              dev.ID,
+				"patient_id":             dev.UserID,
+				"last_seen_at":           dev.LastSeenAt.UTC().Format(time.RFC3339),
+				"type":                   model.ContactLost,
+				notifier.DataKeyPriority: model.PriorityNormal,
+				notifier.DataKeyChannel:  model.AndroidChannelFamilyAlert,
 			},
 		},
 	}
@@ -365,12 +359,19 @@ func nameOrDefault(name string) string {
 	return "keluarga kamu"
 }
 
-func capitalize(s string) string {
-	r, size := utf8.DecodeRuneInString(s)
-	if r == utf8.RuneError {
-		return s
+// labelOrDefault: public_label opsional; tanpa label, keluarga cukup membaca "obat".
+func labelOrDefault(label string) string {
+	if label = strings.TrimSpace(label); label != "" {
+		return label
 	}
-	return string(unicode.ToUpper(r)) + s[size:]
+	return "obat"
+}
+
+func priorityOrDefault(p string) string {
+	if p == "" {
+		return model.PriorityNormal
+	}
+	return p
 }
 
 func (s *Sweeper) Start(ctx context.Context, interval time.Duration) {

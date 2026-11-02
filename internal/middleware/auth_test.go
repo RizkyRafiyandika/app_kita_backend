@@ -114,6 +114,9 @@ func TestRequireActiveSession(t *testing.T) {
 	}{
 		{"sesi aktif", nil, 200, ""},
 		{"sesi sudah dicabut", authn.ErrTokenInvalid, 401, "token_invalid"},
+		{"dipindahkan ke HP lain", authn.ErrSessionMoved, 401, "session_moved"},
+		{"password diganti", authn.ErrSessionPasswordChanged, 401, "session_password_changed"},
+		{"dicabut karena reuse", authn.ErrTokenReused, 401, "token_reused"},
 		{"DB error", errors.New("db mati"), 500, "internal_error"},
 	}
 

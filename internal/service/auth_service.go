@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,19 +25,35 @@ import (
 
 var (
 	ErrEmailTaken         = errors.New("email sudah terdaftar")
+	ErrUsernameTaken      = errors.New("username sudah dipakai")
 	ErrInvalidCredentials = errors.New("email atau password salah")
-	ErrTokenReused        = errors.New("refresh token sudah pernah dipakai, sesi dihentikan demi keamanan")
+	// ErrTokenReused: alias authn.ErrTokenReused supaya middleware juga bisa memetakannya ke
+	// 401 token_reused untuk sesi yang sudah dicabut karena reuse.
+	ErrTokenReused = authn.ErrTokenReused
+	// ErrPasswordWrong: password lama salah saat ganti password.
+	ErrPasswordWrong = errors.New("password lama salah")
 )
 
 const (
 	defaultRefreshTTL = 30 * 24 * time.Hour
 	defaultBcryptCost = 12
 
+	// refreshGraceWindow: refresh token yang baru dirotasi boleh dikirim ulang dalam jangka ini
+	// oleh device yang sama, SELAMA token anaknya belum pernah dipakai. Itu pola retry jaringan
+	// (respons rotasi hilang di jalan), bukan pencurian: lihat Refresh dan auth.md §1.7.
+	refreshGraceWindow = 30 * time.Second
+
 	minPasswordChars = 8
 	maxPasswordBytes = 72
 	maxEmailLen      = 254
 	maxDisplayName   = 100
+	minUsernameChars = 3
+	maxUsernameChars = 30
 )
+
+// usernamePattern: huruf kecil/besar, angka, titik, garis bawah, strip. 3–30 karakter.
+// Tidak boleh berbentuk email supaya tidak rancu dengan identifier email saat login.
+var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{3,30}$`)
 
 type AuthConfig struct {
 	RefreshTTL time.Duration // dihitung ulang tiap rotasi: sesi mati kalau tidak dipakai selama ini
@@ -51,11 +68,10 @@ type AuthService interface {
 	Refresh(ctx context.Context, rawDeviceID string, req *model.RefreshRequest) (*model.TokenPair, error)
 	Logout(ctx context.Context, p authn.Principal) error
 	LogoutAll(ctx context.Context, p authn.Principal) error
-	Me(ctx context.Context, p authn.Principal) (*model.User, error)
+	Me(ctx context.Context, p authn.Principal) (*model.MeResponse, error)
 	CheckSession(ctx context.Context, sessionID string) error
-	// ActivateDevice: "Pindahkan pengingat ke HP ini" (§12.4, §14.6). Device sesi ini jadi
-	// satu-satunya device aktif akun; device lain dinonaktifkan dan sesinya dicabut.
 	ActivateDevice(ctx context.Context, p authn.Principal) error
+	ChangePassword(ctx context.Context, p authn.Principal, req *model.ChangePasswordRequest) error
 }
 
 type authService struct {
@@ -102,6 +118,12 @@ func (s *authService) Register(ctx context.Context, rawDeviceID string, req *mod
 		return nil, fmt.Errorf("%w: display_name maksimal %d karakter", ErrValidation, maxDisplayName)
 	}
 
+	// Username opsional. Kalau diisi, divalidasi dan disimpan; kalau kosong, NULL.
+	username, err := validateOptionalUsername(req.Username)
+	if err != nil {
+		return nil, err
+	}
+
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), s.cfg.BcryptCost)
 	if err != nil {
 		return nil, err
@@ -110,6 +132,7 @@ func (s *authService) Register(ctx context.Context, rawDeviceID string, req *mod
 	user := &model.User{
 		ID:           newID(),
 		Email:        email,
+		Username:     username,
 		PasswordHash: string(hash),
 		DisplayName:  displayName,
 		CreatedAt:    s.cfg.Now(),
@@ -119,6 +142,15 @@ func (s *authService) Register(ctx context.Context, rawDeviceID string, req *mod
 	// tanpa token, karena klien akan retry register lalu mendapat "email sudah terdaftar".
 	var resp *model.AuthResponse
 	err = s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
+		// Cek username lebih dulu supaya bisa membedakan "username dipakai" dari "email terdaftar".
+		// Unique index tetap jadi penjaga akhir kalau ada race.
+		if username != nil {
+			if _, e := tx.FindUserByIdentifier(ctx, *username); e == nil {
+				return ErrUsernameTaken
+			} else if !errors.Is(e, gorm.ErrRecordNotFound) {
+				return e
+			}
+		}
 		if err := tx.CreateUser(ctx, user); err != nil {
 			if errors.Is(err, gorm.ErrDuplicatedKey) {
 				return ErrEmailTaken
@@ -141,12 +173,17 @@ func (s *authService) Login(ctx context.Context, rawDeviceID string, req *model.
 		return nil, err
 	}
 	// Aturan format password sengaja tidak dicek di sini: login cukup cocok atau tidak cocok.
-	email := NormalizeEmail(req.Email)
-	if email == "" || req.Password == "" {
-		return nil, fmt.Errorf("%w: email dan password wajib diisi", ErrValidation)
+	// Identifier bisa email atau username. Kalau tampak seperti email, normalisasi lowercase
+	// supaya cocok dengan penyimpanan; username dibiarkan apa adanya (pencarian lower() di DB).
+	identifier := strings.TrimSpace(req.LoginIdentifier())
+	if identifier == "" || req.Password == "" {
+		return nil, fmt.Errorf("%w: email/username dan password wajib diisi", ErrValidation)
+	}
+	if strings.Contains(identifier, "@") {
+		identifier = NormalizeEmail(identifier)
 	}
 
-	user, err := s.repo.FindUserByEmail(ctx, email)
+	user, err := s.repo.FindUserByIdentifier(ctx, identifier)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(req.Password))
 		return nil, ErrInvalidCredentials
@@ -224,29 +261,57 @@ func (s *authService) openSession(ctx context.Context, tx repository.AuthReposit
 	if err != nil {
 		return nil, err
 	}
-	return &model.AuthResponse{
+	resp := &model.AuthResponse{
 		TokenPair:    s.tokenPair(access, accessExpiresAt, refresh, now),
 		User:         user,
 		DeviceActive: device.IsActive,
-	}, nil
+	}
+	if !device.IsActive {
+		if resp.ActiveDevice, err = activeDeviceInfo(ctx, tx, others); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// activeDeviceInfo: nama & waktu terakhir terlihat dari HP aktif lain (yang paling baru dilihat).
+func activeDeviceInfo(ctx context.Context, repo repository.AuthRepository, deviceIDs []string) (*model.ActiveDeviceInfo, error) {
+	d, err := latestDevice(ctx, repo, deviceIDs)
+	if err != nil || d == nil {
+		return nil, err
+	}
+	seen := d.LastSeenAt
+	return &model.ActiveDeviceInfo{DeviceName: d.DeviceName, LastSeenAt: &seen}, nil
+}
+
+// latestDevice: device dengan last_seen_at terbaru dari daftar id (normalnya hanya satu).
+func latestDevice(ctx context.Context, repo repository.AuthRepository, ids []string) (*model.Device, error) {
+	var latest *model.Device
+	for _, id := range ids {
+		d, err := repo.FindDeviceByID(ctx, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if latest == nil || d.LastSeenAt.After(latest.LastSeenAt) {
+			latest = d
+		}
+	}
+	return latest, nil
 }
 
 func (s *authService) ActivateDevice(ctx context.Context, p authn.Principal) error {
-	now := s.cfg.Now()
 	return s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
 		others, err := tx.OtherActiveDevices(ctx, p.UserID, p.DeviceID)
 		if err != nil {
 			return err
 		}
-		for _, id := range others {
-			// HP lama berhenti menerima push seketika, dan login-nya dicabut: refresh berikutnya
-			// gagal, jadi app di HP itu tahu dia sudah dipindahkan.
-			if err := tx.DetachDevice(ctx, id); err != nil {
-				return err
-			}
-			if err := tx.RevokeDeviceSessions(ctx, id, model.RevokeReplaced, now); err != nil {
-				return err
-			}
+		// Dulu endpoint ini menendang HP lama tanpa bertanya; app versi lama memanggilnya otomatis
+		// tiap dibuka. Sekarang pindah wajib disetujui HP lama (DeviceTransferService).
+		if len(others) > 0 {
+			return ErrTransferRequired
 		}
 		return tx.SetDeviceActive(ctx, p.DeviceID)
 	})
@@ -288,9 +353,18 @@ func (s *authService) Refresh(ctx context.Context, rawDeviceID string, req *mode
 
 		switch {
 		case session.RevokedAt != nil:
-			denied = authn.ErrTokenInvalid
+			// Alasan pencabutan diteruskan ke klien: HP yang dipindahkan menampilkan "akunmu
+			// dipindahkan ke HP lain", bukan sekadar "silakan login ulang".
+			denied = revokedError(session.RevokeReason)
 			return nil
 		case rt.UsedAt != nil:
+			retry, err := s.isNetworkRetry(ctx, tx, rt, session, deviceID, now)
+			if err != nil {
+				return err
+			}
+			if retry {
+				break // lanjut menerbitkan pasangan baru di bawah
+			}
 			// Token sah hanya dipakai sekali. Muncul lagi = dua pihak memegangnya, dan server
 			// tidak bisa tahu mana yang asli. Matikan sesinya; pemilik asli cukup login ulang.
 			denied = ErrTokenReused
@@ -305,15 +379,19 @@ func (s *authService) Refresh(ctx context.Context, rawDeviceID string, req *mode
 			return nil
 		}
 
-		if err := tx.MarkRefreshTokenUsed(ctx, rt.ID, now); err != nil {
-			return err
+		if rt.UsedAt == nil {
+			if err := tx.MarkRefreshTokenUsed(ctx, rt.ID, now); err != nil {
+				return err
+			}
 		}
+		parentID := rt.ID
 		if err := tx.CreateRefreshToken(ctx, &model.RefreshToken{
 			ID:        newID(),
 			SessionID: session.ID,
 			TokenHash: hashToken(refresh),
 			ExpiresAt: now.Add(s.cfg.RefreshTTL),
 			CreatedAt: now,
+			ParentID:  &parentID,
 		}); err != nil {
 			return err
 		}
@@ -338,6 +416,49 @@ func (s *authService) Refresh(ctx context.Context, rawDeviceID string, req *mode
 	return &pair, nil
 }
 
+// isNetworkRetry: refresh token yang sudah dipakai, dikirim lagi oleh device yang SAMA dalam
+// refreshGraceWindow, dan anak hasil rotasinya belum pernah dipakai = respons rotasi sebelumnya
+// hilang di jalan (sinyal putus tepat setelah server menjawab). Tanpa ini pengguna dipaksa login
+// ulang karena jaringan, padahal tidak ada yang dicuri.
+//
+// Kenapa aman: pencuri token tidak lolos lewat sini, karena (1) device_id harus sama, (2) hanya
+// 30 detik sejak rotasi, dan (3) anak yang belum dipakai dimatikan, jadi tidak pernah ada dua
+// token hidup sekaligus. Kalau anak itu ternyata dipegang pihak lain dan muncul belakangan, ia
+// terdeteksi sebagai reuse seperti biasa. Kalau anaknya SUDAH dipakai, ini reuse sungguhan.
+func (s *authService) isNetworkRetry(ctx context.Context, tx repository.AuthRepository, rt *model.RefreshToken, session *model.Session, deviceID string, now time.Time) (bool, error) {
+	if session.DeviceID != deviceID || now.Sub(*rt.UsedAt) >= refreshGraceWindow || !now.Before(rt.ExpiresAt) {
+		return false, nil
+	}
+	child, err := tx.FindUnusedChild(ctx, rt.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := tx.MarkRefreshTokenUsed(ctx, child.ID, now); err != nil {
+		return false, err
+	}
+	slog.InfoContext(ctx, "auth: refresh diulang dalam grace window, token anak diganti", "session_id", session.ID)
+	return true, nil
+}
+
+// revokedError memetakan alasan pencabutan sesi ke error yang dikenal klien (kode 401).
+func revokedError(reason *string) error {
+	if reason == nil {
+		return authn.ErrTokenInvalid
+	}
+	switch *reason {
+	case model.RevokeMoved:
+		return authn.ErrSessionMoved
+	case model.RevokePasswordChanged:
+		return authn.ErrSessionPasswordChanged
+	case model.RevokeRefreshReuse:
+		return ErrTokenReused
+	}
+	return authn.ErrTokenInvalid
+}
+
 func (s *authService) Logout(ctx context.Context, p authn.Principal) error {
 	now := s.cfg.Now()
 	return s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
@@ -358,13 +479,89 @@ func (s *authService) LogoutAll(ctx context.Context, p authn.Principal) error {
 	})
 }
 
-func (s *authService) Me(ctx context.Context, p authn.Principal) (*model.User, error) {
+func (s *authService) Me(ctx context.Context, p authn.Principal) (*model.MeResponse, error) {
 	user, err := s.repo.FindUserByID(ctx, p.UserID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		// Token sah tapi user hilang: perlakukan seperti sesi tidak berlaku.
 		return nil, authn.ErrTokenInvalid
 	}
-	return user, err
+	if err != nil {
+		return nil, err
+	}
+	resp := &model.MeResponse{User: user}
+	device, err := s.repo.FindDeviceByID(ctx, p.DeviceID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	resp.DeviceActive = device != nil && device.IsActive && device.UserID == user.ID
+	if !resp.DeviceActive {
+		others, err := s.repo.OtherActiveDevices(ctx, user.ID, p.DeviceID)
+		if err != nil {
+			return nil, err
+		}
+		if resp.ActiveDevice, err = activeDeviceInfo(ctx, s.repo, others); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// ChangePassword mengganti password lalu mencabut semua sesi LAIN (sesi ini tetap). Hanya boleh
+// dari HP yang aktif, atau kalau akun belum aktif di HP mana pun: kalau tidak, orang yang tahu
+// password bisa login di HP lain lalu mengganti password untuk menendang HP Patient, melewati
+// persetujuan pindah HP.
+func (s *authService) ChangePassword(ctx context.Context, p authn.Principal, req *model.ChangePasswordRequest) error {
+	if req.CurrentPassword == "" {
+		return fmt.Errorf("%w: current_password wajib diisi", ErrValidation)
+	}
+	if err := validatePassword(req.NewPassword); err != nil {
+		return err
+	}
+	user, err := s.repo.FindUserByID(ctx, p.UserID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return authn.ErrTokenInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.CurrentPassword)) != nil {
+		return ErrPasswordWrong
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), s.cfg.BcryptCost)
+	if err != nil {
+		return err
+	}
+
+	now := s.cfg.Now()
+	return s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
+		others, err := tx.OtherActiveDevices(ctx, p.UserID, p.DeviceID)
+		if err != nil {
+			return err
+		}
+		if len(others) > 0 {
+			return ErrTransferRequired
+		}
+		if err := tx.UpdatePasswordHash(ctx, p.UserID, string(hash)); err != nil {
+			return err
+		}
+		deviceIDs, err := tx.OtherSessionDeviceIDs(ctx, p.UserID, p.SessionID)
+		if err != nil {
+			return err
+		}
+		if err := tx.RevokeOtherUserSessions(ctx, p.UserID, p.SessionID, model.RevokePasswordChanged, now); err != nil {
+			return err
+		}
+		// HP yang sesinya dicabut tidak boleh lagi menerima push.
+		for _, id := range deviceIDs {
+			if id == p.DeviceID {
+				continue
+			}
+			if err := tx.DetachDevice(ctx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // CheckSession memastikan sesi di balik access token belum dicabut. JWT tetap sah sampai
@@ -379,7 +576,7 @@ func (s *authService) CheckSession(ctx context.Context, sessionID string) error 
 		return err
 	}
 	if session.RevokedAt != nil {
-		return authn.ErrTokenInvalid
+		return revokedError(session.RevokeReason)
 	}
 	return nil
 }
@@ -413,6 +610,23 @@ func validateEmail(raw string) (string, error) {
 		return "", fmt.Errorf("%w: format email tidak valid", ErrValidation)
 	}
 	return email, nil
+}
+
+// validateOptionalUsername: kosong → NULL (sah). Kalau diisi: 3–30 karakter [A-Za-z0-9._-],
+// dan tidak boleh berbentuk email supaya login tidak rancu antara email vs username.
+func validateOptionalUsername(raw string) (*string, error) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return nil, nil
+	}
+	if strings.Contains(u, "@") {
+		return nil, fmt.Errorf("%w: username tidak boleh mengandung '@'", ErrValidation)
+	}
+	if !usernamePattern.MatchString(u) {
+		return nil, fmt.Errorf("%w: username %d–%d karakter, hanya huruf, angka, titik, garis bawah, atau strip",
+			ErrValidation, minUsernameChars, maxUsernameChars)
+	}
+	return &u, nil
 }
 
 func validatePassword(password string) error {

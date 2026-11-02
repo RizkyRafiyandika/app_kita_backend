@@ -25,11 +25,15 @@ func NewSharedItemRepository(db *gorm.DB) SharedItemRepository {
 }
 
 func (r *sharedItemRepository) Upsert(ctx context.Context, data *model.SharedItem) (bool, error) {
+	columns := []string{"public_label", "is_active", "updated_at"}
+	// priority hanya ditimpa kalau dikirim: app versi lama yang belum kenal field ini tidak boleh
+	// mereset obat URGENT menjadi NORMAL.
+	if data.Priority != nil {
+		columns = append(columns, "priority")
+	}
 	tx := r.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"public_label", "is_active", "updated_at",
-		}),
+		Columns:   []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns(columns),
 		// Tanpa syarat ini, siapa pun yang tahu id item bisa menimpa label milik patient lain.
 		Where: clause.Where{Exprs: []clause.Expression{
 			clause.Expr{SQL: "shared_items.patient_id = excluded.patient_id"},

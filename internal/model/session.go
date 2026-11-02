@@ -3,12 +3,14 @@ package model
 import "time"
 
 const (
-	RevokeLogout         = "logout"
-	RevokeLogoutAll      = "logout_all"
-	RevokeReplaced       = "replaced"
-	RevokeRefreshReuse   = "refresh_reuse"
-	RevokeDeviceMismatch = "device_mismatch"
-	RevokeAccountDeleted = "account_deleted"
+	RevokeLogout          = "logout"
+	RevokeLogoutAll       = "logout_all"
+	RevokeReplaced        = "replaced"
+	RevokeRefreshReuse    = "refresh_reuse"
+	RevokeDeviceMismatch  = "device_mismatch"
+	RevokeAccountDeleted  = "account_deleted"
+	RevokeMoved           = "moved"
+	RevokePasswordChanged = "password_changed"
 )
 
 type Session struct {
@@ -31,4 +33,5 @@ type RefreshToken struct {
 	ExpiresAt time.Time `gorm:"not null"`
 	UsedAt    *time.Time
 	CreatedAt time.Time `gorm:"not null"`
+	ParentID  *string   `gorm:"type:uuid"`
 }

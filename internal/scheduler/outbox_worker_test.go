@@ -51,11 +51,15 @@ type fakeDevices struct {
 	token        string
 	notFound     bool
 	clearedToken string
+	byID         map[string]*model.Device
 }
 
 func (f *fakeDevices) Upsert(ctx context.Context, d *model.Device) error { return nil }
 func (f *fakeDevices) FindByID(ctx context.Context, id string) (*model.Device, error) {
-	return nil, nil
+	if d, ok := f.byID[id]; ok {
+		return d, nil
+	}
+	return nil, errors.New("not found")
 }
 func (f *fakeDevices) FindLatestActive(ctx context.Context, userID string) (*model.Device, error) {
 	return f.FindActiveByUser(ctx, userID)
@@ -243,5 +247,51 @@ func TestOutboxWorker_SyncRequest_SentAsDataMessageWithRemainingTTL(t *testing.T
 	}
 	if !nt.last.DataOnly() || nt.last.TTL != 6*time.Minute || nt.last.Data["type"] != model.NotifSyncRequest {
 		t.Fatalf("pesan salah: %+v", nt.last)
+	}
+}
+
+// Push ber-target_device_id dikirim ke device itu walau nonaktif (HP lama yang dipindahkan), lalu
+// tokennya dilepas supaya HP itu tidak menerima apa pun lagi.
+func TestOutboxWorker_TargetDevice_SendsToInactiveDeviceThenClearsToken(t *testing.T) {
+	target := "dev-lama"
+	ob := &fakeOutbox{claim: []model.NotificationOutbox{{
+		ID: "o1", TargetUserID: "u1", TargetDeviceID: &target, DedupeKey: "session_moved:x",
+		Payload: model.NotifPayload{Title: "Akunmu dipindahkan", Body: "B"},
+	}}}
+	tok := "tok-lama"
+	dv := &fakeDevices{token: "tok-aktif", byID: map[string]*model.Device{
+		target: {ID: target, UserID: "u1", FCMToken: &tok, IsActive: false},
+	}}
+	nt := &fakeNotifier{}
+
+	if _, err := newWorker(ob, dv, nt).Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if nt.sent != 1 || nt.last.Title != "Akunmu dipindahkan" {
+		t.Fatalf("push harus terkirim ke HP lama, sent=%d last=%+v", nt.sent, nt.last)
+	}
+	if dv.clearedToken != tok {
+		t.Fatalf("token HP lama yang nonaktif harus dilepas, clearedToken = %q", dv.clearedToken)
+	}
+	if len(ob.sent) != 1 {
+		t.Fatalf("MarkSent = %v", ob.sent)
+	}
+}
+
+// Target device aktif (permintaan pindah ke HP aktif): token tetap dipakai.
+func TestOutboxWorker_TargetDevice_ActiveKeepsToken(t *testing.T) {
+	target := "dev-aktif"
+	ob := &fakeOutbox{claim: []model.NotificationOutbox{{
+		ID: "o1", TargetUserID: "u1", TargetDeviceID: &target, DedupeKey: "device_transfer_request:x",
+		Payload: model.NotifPayload{Title: "Izinkan pindah?", Body: "B"},
+	}}}
+	tok := "tok-aktif"
+	dv := &fakeDevices{byID: map[string]*model.Device{target: {ID: target, UserID: "u1", FCMToken: &tok, IsActive: true}}}
+
+	if _, err := newWorker(ob, dv, &fakeNotifier{}).Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if dv.clearedToken != "" {
+		t.Fatalf("token HP aktif tidak boleh dilepas, clearedToken = %q", dv.clearedToken)
 	}
 }

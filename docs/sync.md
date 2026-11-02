@@ -102,7 +102,7 @@ Migrasi: [00003](../migrations/00003_create_shared_items.sql),
 [00013](../migrations/00013_add_occurrence_swept_at.sql).
 
 ```
-shared_items   id (dari klien), patient_id → users, public_label, is_active, updated_at
+shared_items   id (dari klien), patient_id → users, public_label, is_active, priority, updated_at
 occurrences    id (dari klien), patient_id → users, item_id (opak, tanpa FK), due_at,
                window_min, local_label, local_date, delivery_state, fired_at,
                outcome, acted_at, notify_observer, origin_device → devices, client_rev,
@@ -181,7 +181,8 @@ Content-Type: application/json
     {
       "id": "0191a3b4-0000-7000-8000-000000000001",
       "public_label": "Obat Tekanan Darah",
-      "is_active": true
+      "is_active": true,
+      "priority": "URGENT"
     }
   ],
   "occurrences": [
@@ -210,6 +211,7 @@ Content-Type: application/json
 | `items[].id` | ya | UUID, sama persis dengan `Medication.id` di Room |
 | `items[].public_label` | tidak | maksimal 100 karakter; `null` = tidak ada label untuk keluarga |
 | `items[].is_active` | ya | `false` untuk obat yang diarsipkan |
+| `items[].priority` | tidak | `NORMAL` \| `IMPORTANT` \| `URGENT`. Tidak dikirim = baris baru `NORMAL`, baris lama tidak diubah (app lama tidak mereset obat URGENT). Bukan data medis: hanya tingkat pengingat, dipakai memilih template & channel notifikasi keluarga ([notification.md §10.3](notification.md#103-prioritas-dan-varian-urgent)) |
 | `occurrences` | tidak | maksimal 1000 per batch |
 | `occurrences[].id`, `item_id` | ya | UUID |
 | `occurrences[].due_at` | ya | UTC absolut, hasil hitung klien |

@@ -54,12 +54,13 @@ func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req 
 	}
 
 	result, err := s.repo.Sync(ctx, repository.SyncInput{
-		PatientID:    patientID,
-		DeviceID:     deviceID,
-		Now:          now,
-		HorizonUntil: req.HorizonUntil,
-		Items:        req.Items,
-		Occurrences:  req.Occurrences,
+		PatientID:     patientID,
+		DeviceID:      deviceID,
+		Now:           now,
+		HorizonUntil:  req.HorizonUntil,
+		Items:         req.Items,
+		Occurrences:   req.Occurrences,
+		ActiveItemIDs: req.ActiveItemIDs,
 	})
 	if errors.Is(err, repository.ErrDeviceInactive) {
 		return model.SyncResponse{}, ErrDeviceInactive
@@ -90,6 +91,17 @@ func validateSync(req model.SyncRequest, now time.Time) error {
 			ErrValidation, maxSyncItems, maxSyncOccurrences)
 	}
 
+	if req.ActiveItemIDs != nil {
+		if len(*req.ActiveItemIDs) > maxSyncItems {
+			return fmt.Errorf("%w: active_item_ids maksimal %d", ErrValidation, maxSyncItems)
+		}
+		for i, id := range *req.ActiveItemIDs {
+			if !isUUID(id) {
+				return fmt.Errorf("%w: active_item_ids[%d] harus UUID", ErrValidation, i)
+			}
+		}
+	}
+
 	for i, it := range req.Items {
 		bad := func(reason string) error {
 			return fmt.Errorf("%w: items[%d] (%s): %s", ErrValidation, i, it.ID, reason)
@@ -99,6 +111,9 @@ func validateSync(req model.SyncRequest, now time.Time) error {
 		}
 		if it.PublicLabel != nil && utf8.RuneCountInString(*it.PublicLabel) > maxPublicLabel {
 			return bad(fmt.Sprintf("public_label maksimal %d karakter", maxPublicLabel))
+		}
+		if it.Priority != nil && !oneOf(*it.Priority, model.PriorityNormal, model.PriorityImportant, model.PriorityUrgent) {
+			return bad("priority harus NORMAL, IMPORTANT, atau URGENT")
 		}
 	}
 
