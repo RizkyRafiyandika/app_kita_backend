@@ -4,6 +4,7 @@ import (
 	"app-kita/internal/authn"
 	"app-kita/internal/config"
 	"app-kita/internal/handler"
+	"app-kita/internal/mailer"
 	"app-kita/internal/middleware"
 	"app-kita/internal/notifier"
 	"app-kita/internal/ratelimit"
@@ -22,7 +23,7 @@ import (
 //   - route admin didaftarkan SEBELUM grup /api/v1 supaya tidak ikut diwajibkan X-Device-ID;
 //   - jangan pernah membuat api.Group("", requireAuth, ...) -- itu memasang requireAuth ke semua
 //     route /api/v1 yang ditambahkan sesudahnya. Pasang middleware per route atau per prefix.
-func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg config.JWTConfig, limiter ratelimit.Limiter) {
+func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, mail mailer.Mailer, jwtCfg config.JWTConfig, limiter ratelimit.Limiter) {
 	health := func(c fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok", "message": "App-Kita Backend is running"})
 	}
@@ -71,6 +72,19 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	auth.Post("/logout-all", requireAuth, middleware.LimitByUser(limiter, "logout-all", logoutAllRule), requireActiveSession, authHandler.LogoutAll)
 	auth.Post("/password", requireAuth, middleware.LimitByUser(limiter, "password", passwordRule), requireActiveSession, authHandler.ChangePassword)
 	api.Get("/me", requireAuth, authHandler.Me)
+
+	// Verifikasi email & lupa password lewat kode OTP (auth.md §1.13). Batas kirim kode (1/menit,
+	// 5/jam per akun) dijaga service; middleware di sini membatasi tebakan dan spam per IP/user.
+	emailHandler := handler.NewEmailHandler(service.NewEmailService(repository.NewAuthRepository(db), mail, service.EmailConfig{}))
+	emailConfirmRule := ratelimit.RuleFromWindow(10, 15*time.Minute)
+	forgotIPRule := ratelimit.RuleFromWindow(5, 15*time.Minute)
+	resetIPRule := ratelimit.RuleFromWindow(10, 15*time.Minute)
+	auth.Post("/email/verify/request", requireAuth, requireActiveSession, emailHandler.RequestVerification)
+	auth.Post("/email/verify/confirm", requireAuth,
+		middleware.LimitByUser(limiter, "email-verify-confirm", emailConfirmRule), requireActiveSession,
+		emailHandler.ConfirmVerification)
+	auth.Post("/password/forgot", middleware.LimitByIP(limiter, "password-forgot", forgotIPRule), emailHandler.ForgotPassword)
+	auth.Post("/password/reset", middleware.LimitByIP(limiter, "password-reset", resetIPRule), emailHandler.ResetPassword)
 	accountHandler := handler.NewAccountHandler(service.NewAccountService(repository.NewAccountRepository(db)))
 	api.Delete("/me", requireAuth, middleware.LimitByUser(limiter, "delete-account", deleteAccountRule),
 		requireActiveSession, accountHandler.Delete)
@@ -96,6 +110,10 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, jwtCfg co
 	// Data obat yang ikut pindah (ciphertext untuk HP tujuan; server tidak bisa membukanya).
 	devices.Get("/transfer/:id/package", transferHandler.Package)
 	devices.Delete("/transfer/:id/package", transferHandler.AckPackage)
+	// HP lama hilang / di-reset: HP baru membuktikan akses ke email akun lalu pindah seketika (tanpa data).
+	devices.Post("/transfer/:id/email-code", emailHandler.RequestTransferCode)
+	devices.Post("/transfer/:id/email-confirm",
+		middleware.LimitByUser(limiter, "transfer-email-confirm", emailConfirmRule), emailHandler.ConfirmTransferCode)
 
 	// Sync push-only dari HP Patient (§12.4, §14.9).
 	syncHandler := handler.NewSyncHandler(service.NewSyncService(repository.NewSyncRepository(db)))

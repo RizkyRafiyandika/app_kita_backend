@@ -161,6 +161,7 @@ func (s *familyLinkService) Claim(ctx context.Context, observerID, code string) 
 				Data: map[string]string{
 					"type": "link_claimed", "link_id": link.ID,
 					notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+					notifier.DataKeyRoute:   notifier.RouteFamily,
 				},
 			},
 		}); err != nil {

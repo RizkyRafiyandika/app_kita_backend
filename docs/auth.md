@@ -336,6 +336,13 @@ atau stok obat (P4), jadi server tidak bisa "mengirim" daftar obat ke HP baru. Y
 HP baru membuat pasangan kunci **sekali pakai** dan hanya mengirim kunci publiknya; HP lama mengunci
 ekspor datanya dengan kunci itu saat menekan Izinkan; server cuma menitipkan ciphertext-nya.
 
+Server yang dibobol tetap tidak bisa menyadap atau memalsukan paket: HP baru menampilkan **QR**
+(`appkita-transfer:1:<id>:<SHA-256 kunci publik>:<PSK 32 byte>`) yang dipindai HP lama langsung dari
+layar, tidak lewat server. HP lama menolak kalau sidik jari di QR tidak sama dengan `public_key` dari
+server (kunci ditukar), dan PSK ikut dicampur ke kunci paket (ECDH + PSK → HKDF → AES-GCM), jadi
+paket buatan server tidak bisa dibuka HP baru. Tanpa pindai, HP lama tetap bisa mengizinkan tanpa
+`package`. Kedua jalur minta kunci layar HP lama dulu.
+
 ```
 HP B: POST /devices/transfer {"public_key": "<base64>"}     (body boleh kosong: app versi lama)
       → transfer.public_key terlihat di GET /incoming milik HP A
@@ -348,8 +355,10 @@ HP B: DELETE /devices/transfer/:id/package  → titipan dihapus setelah impor be
 
 - `public_key`: base64 standar, 32–200 byte setelah didekode, selain itu `400 validation_error`.
   Meminta lagi dengan kunci baru (app HP B dipasang ulang) memperbarui kunci di permintaan yang sama.
-- `package`: base64 standar, maks. 2 MiB setelah didekode (`413 package_too_large`). Paket yang
-  ditolak tidak memindahkan akun; transfer tetap `pending` supaya HP A bisa mencoba lagi.
+- `package`: base64 standar, maks. 2 MiB setelah didekode (`413 package_too_large`), dan harus
+  berbentuk amplop `"AKT2" | uint16 panjang kunci pengirim | kunci (32–200 byte) | IV 12 | ciphertext
+  + tag 16` (selain itu `400 validation_error`; server hanya memeriksa bentuk, tidak bisa membuka isi).
+  Paket yang ditolak tidak memindahkan akun; transfer tetap `pending` supaya HP A bisa mencoba lagi.
 - Paket hanya untuk **HP tujuan** dari transfer `completed`; HP lain `404 transfer_not_found`.
   Tidak ada paket (disetujui otomatis 24 jam, sudah di-ack, atau kedaluwarsa) → `404 package_not_found`.
 - Titipan yang tidak pernah diambil dihapus janitor (`purge_device_transfer_packages`) setelah 7 hari.
@@ -384,6 +393,43 @@ logout, dan hapus akun. `POST /devices` tidak pernah mengaktifkan device.
 Setelah 30 hari, Janitor menghapus permanen user itu beserta semua datanya (`ON DELETE CASCADE`).
 Selama 30 hari itu email tetap terpakai, sehingga support masih bisa memulihkan akun secara
 manual.
+
+### 1.13 Verifikasi email & lupa password (kode OTP)
+
+Server membuat kode 6 angka, menyimpan **hash bcrypt**-nya (bukan kodenya) di `email_otps`, lalu
+mengirim kodenya lewat penyedia email (Resend, paket `internal/mailer`). Dua purpose, tidak bisa
+saling dipakai: `verify_email` dan `reset_password`.
+
+| Aturan | Nilai | Alasan |
+|---|---|---|
+| Umur kode | 10 menit, sekali pakai | jendela serang kecil |
+| Tebakan salah | 5, lalu kode hangus | 6 angka = sejuta kemungkinan |
+| Minta kode | 1/menit, 5/jam per akun per purpose | spam inbox & kuota penyedia |
+| Kode baru | membatalkan kode lama purpose yang sama | hanya satu kode berlaku |
+| Hash | bcrypt cost 10 | DB bocor tidak bisa dibrute-force sebelum kode kedaluwarsa |
+
+**Lupa password hanya untuk email terverifikasi** (`users.email_verified_at`). Verifikasi saat
+daftar tidak wajib, tapi tanpa itu salah ketik email (`budi@gmial.com`) akan membuat kode reset
+terkirim ke orang asing yang lalu bisa mengambil alih akun.
+
+`POST /auth/password/forgot` selalu `200` dengan pesan yang sama, dan membuat + mengirim kode di
+latar belakang, supaya isi maupun waktu respons tidak membocorkan email mana yang terdaftar. Begitu
+juga `invalid_code` di reset: email tidak terdaftar dan kode salah tidak bisa dibedakan.
+
+Reset password mencabut **semua** sesi (`password_reset`, klien menerimanya sebagai
+`session_password_changed`), tapi status HP aktif tidak diubah: login di HP lain tetap harus lewat
+pindah HP (§1.11). Tanpa itu, siapa pun yang menguasai email bisa melewati persetujuan HP lama.
+
+Setiap pengiriman dicatat di `email_messages` (id pesan penyedia + status, tanpa alamat & isi)
+untuk dicocokkan dengan webhook status pengiriman nanti.
+
+**Pindah HP tanpa HP lama (purpose `device_transfer`).** HP lama hilang / rusak / di-reset tidak
+bisa menyetujui, jadi pindah biasanya menunggu 24 jam. HP tujuan boleh meminta kode ke email akun;
+kode cocok = pindah **langsung selesai** lewat `complete` yang sama dengan Izinkan (HP lama dicabut
+`moved` + push), tanpa paket data (data obat hanya ada di HP lama). Keputusan produk: seketika, bukan
+dipercepat, jadi siapa pun yang menguasai password **dan** email bisa mengambil alih tanpa
+kesempatan HP lama menolak. Imbangannya: email akun ikut terverifikasi dan menerima pemberitahuan
+"akunmu dipindahkan" (`device_moved`), sehingga pemilik asli bisa merebut kembali lewat lupa password.
 
 ---
 
@@ -717,6 +763,7 @@ Semua error berbentuk `{"status": "error", "code": "...", "message": "..."}`.
 | 401 | `session_moved` | sesi dicabut karena akun **dipindahkan ke HP lain** (§1.11) | hapus token, hentikan pengingat lokal, tampilkan "Akunmu dipindahkan ke HP lain" |
 | 401 | `session_password_changed` | sesi dicabut karena password diganti dari HP lain | hapus token, tampilkan "Password diganti, masuk lagi dengan password baru" |
 | 401 | `token_reused` | refresh token dipakai dua kali (sesi dicabut) | hapus token, ke layar login, beri tahu user |
+| 400 | `invalid_code` | kode OTP salah, kedaluwarsa, sudah dipakai, atau kebanyakan tebakan (§3.8) | tampilkan `message`, tawarkan "Kirim ulang kode" |
 | 403 | `password_wrong` | password salah saat hapus akun atau `current_password` salah saat ganti password | tampilkan `message`; **bukan** alasan logout |
 | 404 | `transfer_not_found` | transfer tidak ada / bukan milik HP ini | tutup layar transfer |
 | 409 | `email_taken` | email sudah terdaftar (termasuk akun yang dihapus < 30 hari lalu) | tawarkan login |
@@ -724,6 +771,8 @@ Semua error berbentuk `{"status": "error", "code": "...", "message": "..."}`.
 | 409 | `transfer_required` | (`/devices/activate`, `/auth/password`) akun aktif di HP lain | minta pindah lewat `POST /devices/transfer` |
 | 409 | `already_active` | (`/devices/transfer`) HP ini sudah HP aktif | anggap selesai |
 | 409 | `transfer_not_pending` | setujui / tolak / batal pada transfer yang sudah selesai | muat ulang status transfer |
+| 409 | `email_already_verified` | minta kode verifikasi padahal sudah terverifikasi | anggap selesai |
+| 429 | `code_cooldown` | minta kode lagi < 1 menit, atau > 5 kali sejam | tampilkan hitung mundur "Kirim ulang" |
 | 429 | `rate_limited` | terlalu banyak percobaan | tunggu, jangan retry otomatis |
 | 500 | `internal_error` | kesalahan server | coba lagi nanti |
 
@@ -802,6 +851,8 @@ ada HP aktif saat diminta (langsung `completed`). `device_name` bisa `null`.
 | `POST /devices/transfer/:id/approve` | HP asal | `200` transfer `completed`; HP asal langsung kehilangan sesinya |
 | `POST /devices/transfer/:id/reject` | HP asal | `200` transfer `rejected` |
 | `POST /devices/transfer/:id/cancel` | HP tujuan | `200` transfer `cancelled` |
+| `POST /devices/transfer/:id/email-code` | HP tujuan | `200`, kode ke email akun (HP lama hilang / di-reset); `429 code_cooldown` |
+| `POST /devices/transfer/:id/email-confirm` | HP tujuan | `{"code"}` → `200` transfer `completed` seketika, tanpa paket; `400 invalid_code` |
 
 Selain pemiliknya → `404 transfer_not_found`; sudah tidak `pending` → `409 transfer_not_pending`.
 
@@ -811,6 +862,25 @@ Push yang terlibat (data FCM, detail di [notification.md](notification.md)):
 |---|---|---|---|
 | HP lama | `device_transfer_request` | `transfer_id`, `channel: family_alert` | permintaan dibuat |
 | HP lama | `session_revoked` | `reason: moved`, `channel: family_alert` | pindah selesai |
+
+### 3.8 Verifikasi email & lupa password
+
+Aturan & alasan di §1.13. `GET /me`, login, dan register kini berisi `user.email_verified_at`
+(`null` = belum terverifikasi).
+
+| Endpoint | Auth | Body | Hasil |
+|---|---|---|---|
+| `POST /auth/email/verify/request` | JWT + sesi aktif | – | `200`; `409 email_already_verified`; `429 code_cooldown` |
+| `POST /auth/email/verify/confirm` | JWT + sesi aktif | `{"code"}` | `200` (idempoten); `400 invalid_code` |
+| `POST /auth/password/forgot` | – | `{"email"}` | selalu `200` (kecuali format email salah) |
+| `POST /auth/password/reset` | – | `{"email","code","new_password"}` | `200`, semua sesi dicabut; `400 invalid_code` |
+
+`code` boleh berspasi (`"123 456"`); selain 6 angka → `400 validation_error`. Batas per IP: forgot
+5/15 menit, reset 10/15 menit, confirm 10/15 menit per akun (`429 rate_limited`).
+
+Konfigurasi server: `EMAIL_PROVIDER` (`resend` | `log`), `EMAIL_API_KEY`, `EMAIL_FROM`,
+`EMAIL_REPLY_TO` (lihat `.env.example`). `log` tidak mengirim apa pun dan mencetak kode ke log,
+hanya untuk dev.
 
 ---
 
@@ -972,6 +1042,8 @@ cek sesi di route sensitif.
 | `TrustProxy` | storage limiter bersama sudah ada (Redis lewat `REDIS_HOST`). Yang tersisa: di balik reverse proxy, `c.IP()` membaca IP proxy, jadi semua klien berbagi satu jatah per IP |
 | Bersihkan `device_transfers` lama | baris selesai tidak pernah dihapus; kecil, tapi bisa ikut purge berkala |
 | Data obat saat HP lama tidak menjawab | pindah lewat Izinkan membawa data terenkripsi (§1.11); persetujuan otomatis 24 jam tidak membawa apa pun, tinggal cadangan Auto Backup di HP |
+| Webhook status email | `email_messages` sudah menyimpan id pesan Resend; tinggal endpoint webhook bertanda tangan untuk delivered/bounced/complained, dan berhenti mengirim ke alamat yang bounce |
+| Domain pengirim email | sebelum domain diverifikasi di Resend (SPF/DKIM/DMARC), `onboarding@resend.dev` hanya bisa mengirim ke email pemilik akun Resend |
 
 ---
 
@@ -991,6 +1063,6 @@ cek sesi di route sensitif.
 | Satu perangkat aktif per Patient, alur "pindahkan ke HP ini" (§12.4, §14.6) | ✅ | §1.11: disetujui HP lama atau otomatis 24 jam |
 | Hapus akun: `deleted_at`, cabut sesi, link jadi `revoked`, hapus permanen 30 hari (§12.6) | ✅ | §1.12 |
 | Observer menghapus akun → Patient diberi tahu (§12.6) | ✅ | |
-| Reset password lewat email | — | Di luar scope (§22) |
+| Reset password lewat email | ✅ | Ditarik masuk dari §22: §1.13, hanya untuk email terverifikasi |
 
 Ringkasan untuk semua fitur ada di [prd-v2-audit.md](prd-v2-audit.md).

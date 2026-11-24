@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -105,5 +106,30 @@ func TestFallback_MatchesMigrationSeed(t *testing.T) {
 			t.Fatalf("baca migrasi: %v", err)
 		}
 		sql += string(raw)
+	}
+	// ('key', 'channel', 'audience', 'title', 'body', ...: '' di SQL = satu tanda kutip.
+	row := regexp.MustCompile(`\('([a-z_.]+)', '(push|local)', '(patient|observer)',\s*'((?:[^']|'')*)',\s*'((?:[^']|'')*)',`)
+	unquote := func(v string) string { return strings.ReplaceAll(v, "''", "'") }
+	seeded := map[string]bool{}
+	for _, m := range row.FindAllStringSubmatch(sql, -1) {
+		key := m[1]
+		seeded[key] = true
+		fb, ok := fallbackTemplates[key]
+		if !ok {
+			t.Errorf("%s ada di seed tapi tidak ada di fallbackTemplates", key)
+			continue
+		}
+		if fb.Channel != m[2] || fb.Audience != m[3] || fb.Title != unquote(m[4]) || fb.Body != unquote(m[5]) {
+			t.Errorf("%s beda dengan seed:\n fallback %q / %q (%s, %s)\n seed     %q / %q (%s, %s)",
+				key, fb.Title, fb.Body, fb.Channel, fb.Audience, unquote(m[4]), unquote(m[5]), m[2], m[3])
+		}
+	}
+	if len(seeded) == 0 {
+		t.Fatal("tidak ada baris seed yang terbaca; pola regex perlu dicek")
+	}
+	for key := range fallbackTemplates {
+		if !seeded[key] {
+			t.Errorf("%s ada di fallbackTemplates tapi tidak di seed migrasi", key)
+		}
 	}
 }

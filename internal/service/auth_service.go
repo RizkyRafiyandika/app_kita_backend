@@ -451,7 +451,7 @@ func revokedError(reason *string) error {
 	switch *reason {
 	case model.RevokeMoved:
 		return authn.ErrSessionMoved
-	case model.RevokePasswordChanged:
+	case model.RevokePasswordChanged, model.RevokePasswordReset:
 		return authn.ErrSessionPasswordChanged
 	case model.RevokeRefreshReuse:
 		return ErrTokenReused

@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"app-kita/internal/model"
+	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
 	"context"
 	"testing"
@@ -21,6 +22,21 @@ func TestNotificationTemplates_SeedMatchesFallback(t *testing.T) {
 		}
 		for _, r := range rows {
 			seeded[r.Key] = r
+		}
+	}
+
+	fallback := notifier.FallbackTemplates()
+	if len(seeded) != len(fallback) {
+		t.Errorf("jumlah seed %d, fallback %d", len(seeded), len(fallback))
+	}
+	for key, fb := range fallback {
+		got, ok := seeded[key]
+		if !ok {
+			t.Errorf("%s ada di fallback tapi tidak di DB", key)
+			continue
+		}
+		if got.Channel != fb.Channel || got.Audience != fb.Audience || got.Title != fb.Title || got.Body != fb.Body {
+			t.Errorf("%s beda:\n db       %+v\n fallback %+v", key, got, fb)
 		}
 	}
 

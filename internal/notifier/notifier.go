@@ -21,6 +21,9 @@ type Message struct {
 const (
 	DataKeyChannel  = "channel"
 	DataKeyPriority = "priority"
+	// DataKeyOccurrenceID juga menjadi tag notifikasi Android: kabar baru tentang dosis yang sama
+	// (LATE_REPORT setelah NO_REPORT) menggantikan kabar lama, tidak menumpuk.
+	DataKeyOccurrenceID = "occurrence_id"
 )
 
 func (m Message) DataOnly() bool { return m.Title == "" && m.Body == "" }

@@ -2,6 +2,7 @@ package routes_test
 
 import (
 	"app-kita/internal/config"
+	"app-kita/internal/mailer"
 	"app-kita/internal/notifier"
 	"app-kita/internal/ratelimit"
 	"app-kita/internal/routes"
@@ -22,12 +23,19 @@ type nopNotifier struct{}
 func (nopNotifier) Send(context.Context, string, notifier.Message) error { return nil }
 
 func newApp(t *testing.T) *fiber.App {
+	app, _ := newAppWithMail(t)
+	return app
+}
+
+// newAppWithMail: sama dengan newApp, plus perekam email untuk membaca kode OTP yang "dikirim".
+func newAppWithMail(t *testing.T) (*fiber.App, *mailer.Recorder) {
 	t.Helper()
 	db := testdb.Open(t) // route admin/metrics benar-benar membaca DB
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	app := fiber.New()
-	routes.SetupRoutes(app, db, nopNotifier{}, config.JWTConfig{Key: key, Issuer: "t", Audience: "t"}, ratelimit.NewMemory())
-	return app
+	mail := &mailer.Recorder{}
+	routes.SetupRoutes(app, db, nopNotifier{}, mail, config.JWTConfig{Key: key, Issuer: "t", Audience: "t"}, ratelimit.NewMemory())
+	return app, mail
 }
 
 func call(t *testing.T, app *fiber.App, method, path string, headers map[string]string) (int, string) {

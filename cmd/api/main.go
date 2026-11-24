@@ -37,6 +37,7 @@ func main() {
 	notifier.UseTemplateSource(repository.NewNotificationTemplateRepository(db))
 
 	notif := notifier.NewFCM(config.InitFirebase())
+	mail := config.LoadMailer()
 	jwtCfg := config.LoadJWT()
 
 	bg, stopBg := context.WithCancel(context.Background())
@@ -57,12 +58,14 @@ func main() {
 			Run: service.NewAccountService(repository.NewAccountRepository(db)).PurgeDeleted},
 		scheduler.JanitorJob{Name: "auto_approve_device_transfers", Run: transferSvc.AutoApproveDue},
 		scheduler.JanitorJob{Name: "purge_device_transfer_packages", Run: transferSvc.PurgeExpiredPackages},
+		scheduler.JanitorJob{Name: "purge_email_otps",
+			Run: service.NewEmailService(repository.NewAuthRepository(db), mail, service.EmailConfig{}).PurgeExpiredOTPs},
 	)
 	go sweeper.Start(bg, 60*time.Second)
 	go worker.Start(bg, 10*time.Second)
 	go janitor.Start(bg, 5*time.Minute)
 
-	routes.SetupRoutes(app, db, notif, jwtCfg, limiter)
+	routes.SetupRoutes(app, db, notif, mail, jwtCfg, limiter)
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"

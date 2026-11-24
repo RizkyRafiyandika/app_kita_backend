@@ -64,7 +64,8 @@ func (s *templateStore) has(ctx context.Context, key string) bool {
 	if _, ok := s.cache[key]; ok {
 		return true
 	}
-	return false
+	_, ok := fallbackTemplates[key]
+	return ok
 }
 
 func (s *templateStore) lookup(ctx context.Context, key string) model.NotificationTemplate {
@@ -80,6 +81,16 @@ func (s *templateStore) lookup(ctx context.Context, key string) model.Notificati
 		}
 		s.warned[key] = true
 		slog.Warn("template notifikasi tidak ada di DB, pakai fallback", "key", key)
+	}
+	if t, ok := fallbackTemplates[key]; ok {
+		return withKey(key, t)
+	}
+	if !s.warned[key+"#missing"] {
+		if s.warned == nil {
+			s.warned = map[string]bool{}
+		}
+		s.warned[key+"#missing"] = true
+		slog.Error("template notifikasi tidak dikenal, teks kosong", "key", key)
 	}
 	return model.NotificationTemplate{}
 }

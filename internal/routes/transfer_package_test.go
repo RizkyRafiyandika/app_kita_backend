@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http/httptest"
@@ -115,7 +116,13 @@ func TestRoutes_TransferPackageFlow(t *testing.T) {
 		t.Fatalf("paket kebesaran: mau 413 package_too_large, dapat %+v", r)
 	}
 
-	payload := []byte("ciphertext-dari-hp-lama")
+	if r := callJSON(t, app, "POST", "/api/v1/devices/transfer/"+id+"/approve", phoneA, tokA,
+		map[string]string{"package": base64.StdEncoding.EncodeToString([]byte("bukan paket"))}); r.Status != 400 || r.Code != "validation_error" {
+		t.Fatalf("paket cacat: mau 400 validation_error, dapat %+v", r)
+	}
+
+	payload := binary.BigEndian.AppendUint16([]byte("AKT2"), 91)
+	payload = append(payload, make([]byte, 91+12+40)...)
 	r = callJSON(t, app, "POST", "/api/v1/devices/transfer/"+id+"/approve", phoneA, tokA,
 		map[string]string{"package": base64.StdEncoding.EncodeToString(payload)})
 	if r.Status != 200 || transferOf(t, r)["status"] != "completed" || transferOf(t, r)["has_package"] != true {

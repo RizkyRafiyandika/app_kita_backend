@@ -222,11 +222,12 @@ func doseVars(c *model.SweepCandidate) notifier.Vars {
 func alertData(c *model.SweepCandidate, typ string) map[string]string {
 	priority := priorityOrDefault(c.Priority)
 	return map[string]string{
-		"occurrence_id":          c.ID,
-		"patient_id":             c.PatientID,
-		"type":                   typ,
-		notifier.DataKeyPriority: priority,
-		notifier.DataKeyChannel:  model.AlertChannel(priority),
+		notifier.DataKeyOccurrenceID: c.ID,
+		"patient_id":                 c.PatientID,
+		"type":                       typ,
+		notifier.DataKeyPriority:     priority,
+		notifier.DataKeyChannel:      model.AlertChannel(priority),
+		notifier.DataKeyRoute:        notifier.RouteObserved(c.PatientID),
 	}
 }
 
@@ -347,6 +348,7 @@ func buildContactLostItem(ctx context.Context, dev *model.Device, patientName, o
 				"type":                   model.ContactLost,
 				notifier.DataKeyPriority: model.PriorityNormal,
 				notifier.DataKeyChannel:  model.AndroidChannelFamilyAlert,
+				notifier.DataKeyRoute:    notifier.RouteObserved(dev.UserID),
 			},
 		},
 	}

@@ -174,6 +174,12 @@ func authError(c fiber.Ctx, err error) error {
 		return jsonErr(c, fiber.StatusRequestEntityTooLarge, "package_too_large", err.Error())
 	case errors.Is(err, service.ErrPackageNotFound):
 		return jsonErr(c, fiber.StatusNotFound, "package_not_found", err.Error())
+	case errors.Is(err, service.ErrInvalidOTP):
+		return jsonErr(c, fiber.StatusBadRequest, "invalid_code", err.Error())
+	case errors.Is(err, service.ErrOTPCooldown):
+		return jsonErr(c, fiber.StatusTooManyRequests, "code_cooldown", err.Error())
+	case errors.Is(err, service.ErrEmailAlreadyVerified):
+		return jsonErr(c, fiber.StatusConflict, "email_already_verified", err.Error())
 	case errors.Is(err, authn.ErrTokenExpired):
 		return middleware.Unauthorized(c, "token_expired", err.Error())
 	case errors.Is(err, authn.ErrTokenInvalid):

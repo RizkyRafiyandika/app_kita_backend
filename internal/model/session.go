@@ -11,6 +11,7 @@ const (
 	RevokeAccountDeleted  = "account_deleted"
 	RevokeMoved           = "moved"
 	RevokePasswordChanged = "password_changed"
+	RevokePasswordReset   = "password_reset"
 )
 
 type Session struct {

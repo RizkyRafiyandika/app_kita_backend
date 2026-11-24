@@ -106,6 +106,7 @@ func (s *accountService) DeleteAccount(ctx context.Context, p authn.Principal, p
 						Data: map[string]string{
 							"type": "observer_deleted", "link_id": l.ID,
 							notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+							notifier.DataKeyRoute:   notifier.RouteFamily,
 						},
 					},
 				}); err != nil {

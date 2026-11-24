@@ -53,6 +53,17 @@ type AuthRepository interface {
 	DeleteTransferPackage(ctx context.Context, transferID string) error
 	DeleteTransferPackagesBefore(ctx context.Context, before time.Time) (int64, error)
 	EnqueueOutbox(ctx context.Context, item *model.NotificationOutbox) error
+
+	// Kode OTP email (auth_email_repository.go).
+	SetEmailVerified(ctx context.Context, userID string, at time.Time) error
+	CreateEmailOTP(ctx context.Context, otp *model.EmailOTP) error
+	InvalidateEmailOTPs(ctx context.Context, userID, purpose string, now time.Time) error
+	LatestEmailOTPForUpdate(ctx context.Context, userID, purpose string) (*model.EmailOTP, error)
+	CountEmailOTPsSince(ctx context.Context, userID, purpose string, since time.Time) (int64, error)
+	IncrementEmailOTPAttempts(ctx context.Context, id string) error
+	ConsumeEmailOTP(ctx context.Context, id string, now time.Time) error
+	DeleteEmailOTPsBefore(ctx context.Context, before time.Time) (int64, error)
+	CreateEmailMessage(ctx context.Context, msg *model.EmailMessage) error
 }
 
 type authRepository struct {

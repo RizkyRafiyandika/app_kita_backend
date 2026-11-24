@@ -26,6 +26,8 @@ type fakeAuthRepo struct {
 	transfers map[string]*model.DeviceTransfer
 	packages  map[string]*model.DeviceTransferPackage
 	outbox    []*model.NotificationOutbox
+	otps      map[string]*model.EmailOTP
+	emails    []*model.EmailMessage
 }
 
 func newFakeAuthRepo() *fakeAuthRepo {
@@ -36,6 +38,7 @@ func newFakeAuthRepo() *fakeAuthRepo {
 		refresh:   map[string]*model.RefreshToken{},
 		transfers: map[string]*model.DeviceTransfer{},
 		packages:  map[string]*model.DeviceTransferPackage{},
+		otps:      map[string]*model.EmailOTP{},
 	}
 }
 

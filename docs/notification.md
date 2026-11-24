@@ -335,22 +335,32 @@ Semua pesan tampil juga membawa `data.channel` (id channel Android: `family_aler
 `family_alert_urgent` untuk obat URGENT) dan notifikasi dosis/device ke Observer membawa
 `data.priority` (`NORMAL`/`IMPORTANT`/`URGENT`, dari `shared_items.priority`). Server memasang
 `android.notification.channel_id` dari `data.channel`, jadi channel tetap benar walau app di
-background dan notifikasinya ditampilkan sistem.
+background dan notifikasinya ditampilkan sistem. Pesan yang membawa `data.occurrence_id` juga
+dipasangi `android.notification.tag` = `occurrence_id`, jadi kabar baru untuk dosis yang sama
+(`LATE_REPORT` setelah `NO_REPORT`) menimpa kabar lama walau ditampilkan sistem. Saat app
+terbuka, app memasang notifikasinya dengan `(tag, id 0)` yang sama seperti SDK FCM.
 
-| `data.type` | Field `data` lain | Penerima | Pemicu |
-|---|---|---|---|
-| `MISSED` | `occurrence_id`, `patient_id` | Observer | sweeper (data segar) |
-| `UNREMINDED` | `occurrence_id`, `patient_id` | Observer | sweeper (data segar) |
-| `NO_REPORT` | `occurrence_id`, `patient_id`, `last_sync_at` (kalau pernah sync) | Observer | sweeper (HP tidak menjawab `sync_request`) |
-| `LATE_REPORT` | `occurrence_id`, `patient_id`, `status` (`TAKEN`/`SKIPPED`/`MISSED`/`UNREMINDED`), `acted_at` (kalau ada) | Observer | sweeper (data masuk setelah `NO_REPORT`) |
-| `sync_request` | `reason` | Patient (**data message**, tidak tampil, TTL 10 menit) | sweeper (data basi saat jendela tutup) |
-| `CONTACT_LOST` | `device_id`, `patient_id`, `last_seen_at` | Observer | sweeper |
-| `link_claimed` | `link_id` | Patient | kode undangan diklaim ([family-link.md](family-link.md)) |
-| `observer_deleted` | `link_id` | Patient | Observer menghapus akunnya ([auth.md](auth.md)) |
-| `edit_proposal` | `proposal_id` | Patient | proposal baru ([manage.md](manage.md)) |
-| `edit_proposal_result` | `proposal_id`, `patient_id`, `status` | Penanggung Jawab | proposal diterapkan/ditolak/kedaluwarsa |
-| `device_transfer_request` | `transfer_id` | HP aktif (lama) akun itu | HP lain minta pindah ([auth.md §3.7](auth.md#37-pindah-hp)) |
-| `session_revoked` | `reason` (`moved`) | HP lama, walau sudah nonaktif | pindah HP selesai (disetujui / otomatis 24 jam) |
+Semua pesan tampil membawa `data.route`: deep link tujuan saat notifikasi diketuk
+(`appkita://...`, kontrak sama dengan `DeepLink` di app; lihat `docs/routing.md` di repo app).
+Pengirim mengisinya lewat `notifier.Route*`; kalau lupa, `buildMessage` mengisi
+`appkita://home`. App menerima rute dari `onMessageReceived` (app terbuka) maupun dari extra
+intent (sistem yang menampilkan, app di latar), dan rute yang tidak dikenal dibuka di Beranda.
+Data message (`sync_request`) tidak tampil, jadi tanpa rute.
+
+| `data.type` | Field `data` lain | Penerima | Pemicu | `data.route` |
+|---|---|---|---|---|
+| `MISSED` | `occurrence_id`, `patient_id` | Observer | sweeper (data segar) | `appkita://keluarga/pantau/{patient_id}` |
+| `UNREMINDED` | `occurrence_id`, `patient_id` | Observer | sweeper (data segar) | `appkita://keluarga/pantau/{patient_id}` |
+| `NO_REPORT` | `occurrence_id`, `patient_id`, `last_sync_at` (kalau pernah sync) | Observer | sweeper (HP tidak menjawab `sync_request`) | `appkita://keluarga/pantau/{patient_id}` |
+| `LATE_REPORT` | `occurrence_id`, `patient_id`, `status` (`TAKEN`/`SKIPPED`/`MISSED`/`UNREMINDED`), `acted_at` (kalau ada) | Observer | sweeper (data masuk setelah `NO_REPORT`) | `appkita://keluarga/pantau/{patient_id}` |
+| `sync_request` | `reason` | Patient (**data message**, tidak tampil, TTL 10 menit) | sweeper (data basi saat jendela tutup) | — |
+| `CONTACT_LOST` | `device_id`, `patient_id`, `last_seen_at` | Observer | sweeper | `appkita://keluarga/pantau/{patient_id}` |
+| `link_claimed` | `link_id` | Patient | kode undangan diklaim ([family-link.md](family-link.md)) | `appkita://keluarga` |
+| `observer_deleted` | `link_id` | Patient | Observer menghapus akunnya ([auth.md](auth.md)) | `appkita://keluarga` |
+| `edit_proposal` | `proposal_id` | Patient | proposal baru ([manage.md](manage.md)) | `appkita://keluarga` |
+| `edit_proposal_result` | `proposal_id`, `patient_id`, `status` | Penanggung Jawab | proposal diterapkan/ditolak/kedaluwarsa | `appkita://keluarga/pantau/{patient_id}` |
+| `device_transfer_request` | `transfer_id` | HP aktif (lama) akun itu | HP lain minta pindah ([auth.md §3.7](auth.md#37-pindah-hp)) | `appkita://pindah-hp` |
+| `session_revoked` | `reason` (`moved`) | HP lama, walau sudah nonaktif | pindah HP selesai (disetujui / otomatis 24 jam) | `appkita://home` |
 
 Saran untuk klien:
 

@@ -5,8 +5,10 @@ import (
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -49,6 +51,15 @@ const (
 	maxTransferPackage = 2 << 20
 	// transferPackageRetention: titipan yang tidak pernah diambil HP tujuan dihapus janitor.
 	transferPackageRetention = 7 * 24 * time.Hour
+
+	// Amplop paket dari app (TransferCrypto.seal): "AKT2" | panjang kunci pengirim (uint16 big-
+	// endian) | kunci publik pengirim | IV 12 byte | ciphertext + tag GCM 16 byte. AKT2 = kunci ikut
+	// dicampur PSK dari QR yang tidak pernah lewat server. AKT1 (tanpa PSK) sengaja ditolak: belum
+	// pernah dirilis, dan menerimanya membuka jalan bagi paket palsu. Format baru di app wajib
+	// ditambahkan di sini dulu sebelum app-nya dirilis.
+	packageMagic    = "AKT2"
+	packageIVBytes  = 12
+	packageTagBytes = 16
 )
 
 type DeviceTransferConfig struct {
@@ -192,6 +203,7 @@ func (s *deviceTransferService) Request(ctx context.Context, p authn.Principal, 
 					"type":                  model.NotifDeviceTransferRequest,
 					"transfer_id":           result.ID,
 					notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+					notifier.DataKeyRoute:   notifier.RouteDeviceTransfer,
 				},
 				// Lewat batas otomatis, permintaannya sudah selesai sendiri; jangan kirim basi.
 				TTLSeconds: int(s.cfg.AutoApproveAfter / time.Second),
@@ -240,8 +252,6 @@ func (s *deviceTransferService) Incoming(ctx context.Context, p authn.Principal)
 }
 
 func (s *deviceTransferService) Approve(ctx context.Context, p authn.Principal, id, pkg string) (*model.TransferView, error) {
-	// Didekode & diukur sebelum transaksi: paket rusak / kebesaran ditolak tanpa memegang kunci
-	// baris, dan transfer tetap pending supaya HP lama bisa mencoba lagi.
 	payload, err := decodePackage(pkg)
 	if err != nil {
 		return nil, err
@@ -346,7 +356,25 @@ func decodePackage(raw string) ([]byte, error) {
 	if len(payload) > maxTransferPackage {
 		return nil, ErrPackageTooLarge
 	}
+	if err := checkPackageEnvelope(payload); err != nil {
+		return nil, err
+	}
 	return payload, nil
+}
+
+func checkPackageEnvelope(payload []byte) error {
+	header := len(packageMagic) + 2
+	if len(payload) < header || !bytes.HasPrefix(payload, []byte(packageMagic)) {
+		return fmt.Errorf("%w: package bukan paket pindah HP", ErrValidation)
+	}
+	keyLen := int(binary.BigEndian.Uint16(payload[len(packageMagic):header]))
+	if keyLen < minPublicKeyBytes || keyLen > maxPublicKeyBytes {
+		return fmt.Errorf("%w: kunci pengirim di package harus %d-%d byte", ErrValidation, minPublicKeyBytes, maxPublicKeyBytes)
+	}
+	if len(payload) < header+keyLen+packageIVBytes+packageTagBytes {
+		return fmt.Errorf("%w: package terpotong", ErrValidation)
+	}
+	return nil
 }
 
 func (s *deviceTransferService) Reject(ctx context.Context, p authn.Principal, id string) (*model.TransferView, error) {
@@ -368,10 +396,6 @@ func (s *deviceTransferService) resolveTo(status string) func(context.Context, r
 	}
 }
 
-// act: kerangka bersama Get/Approve/Reject/Cancel. allowed menentukan HP mana yang boleh melihat /
-// bertindak (selain itu 404, supaya id transfer orang lain tidak bisa ditebak-tebak). Permintaan
-// yang sudah lewat batas waktu diselesaikan dulu (persetujuan otomatis malas), baru aksinya.
-// action nil = hanya membaca.
 func (s *deviceTransferService) act(
 	ctx context.Context,
 	p authn.Principal,
@@ -491,6 +515,7 @@ func (s *deviceTransferService) complete(ctx context.Context, tx repository.Auth
 					"type":                  model.NotifSessionRevoked,
 					"reason":                model.RevokeMoved,
 					notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+					notifier.DataKeyRoute:   notifier.RouteHome,
 				},
 			},
 		}); err != nil {

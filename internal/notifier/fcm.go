@@ -37,9 +37,19 @@ func buildMessage(token string, msg Message) *messaging.Message {
 		Android: &messaging.AndroidConfig{Priority: "high"},
 	}
 	if !msg.DataOnly() {
+		// Setiap notifikasi tampil punya tujuan saat diketuk; belum diisi pengirim → Beranda.
+		if msg.Data[DataKeyRoute] == "" {
+			m.Data = withRoute(msg.Data, RouteHome)
+		}
 		m.Notification = &messaging.Notification{Title: msg.Title, Body: msg.Body}
-		if ch := msg.Data[DataKeyChannel]; ch != "" {
-			m.Android.Notification = &messaging.AndroidNotification{ChannelID: ch}
+		// Saat app di latar, sistem yang menampilkan notifikasi, jadi channel dan tag harus ikut
+		// di payload. Tag yang sama menimpa notifikasi lama (notification.md §6).
+		an := &messaging.AndroidNotification{
+			ChannelID: msg.Data[DataKeyChannel],
+			Tag:       msg.Data[DataKeyOccurrenceID],
+		}
+		if an.ChannelID != "" || an.Tag != "" {
+			m.Android.Notification = an
 		}
 	}
 	if msg.TTL > 0 {

@@ -179,6 +179,7 @@ func (s *manageService) CreateProposal(ctx context.Context, proposedBy string, r
 				Data: map[string]string{
 					"proposal_id": p.ID, "type": "edit_proposal",
 					notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+					notifier.DataKeyRoute:   notifier.RouteFamily,
 				},
 			},
 		}); err != nil {
@@ -311,6 +312,7 @@ func recordResolution(ctx context.Context, tx repository.ManageRepository, p *mo
 				"type": "edit_proposal_result", "proposal_id": p.ID,
 				"patient_id": p.PatientID, "status": status,
 				notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+				notifier.DataKeyRoute:   notifier.RouteObserved(p.PatientID),
 			},
 		},
 	})
