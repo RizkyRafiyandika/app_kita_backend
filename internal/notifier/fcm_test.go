@@ -22,61 +22,32 @@ func TestBuildMessage_DataOnly(t *testing.T) {
 	}
 }
 
-func TestBuildMessage_VisibleNotification(t *testing.T) {
+func TestBuildMessage_VisibleNotificationUsesDataOnlyPayload(t *testing.T) {
 	m := buildMessage("tok", Message{Title: "Kabar obat Ibu", Body: "Ibu belum menandai obat jam 07:00."})
 
-	if m.Notification == nil || m.Notification.Title != "Kabar obat Ibu" || m.Notification.Body == "" {
-		t.Fatalf("notifikasi tampil harus punya judul dan isi: %+v", m.Notification)
+	if m.Notification != nil || m.Android.Notification != nil {
+		t.Fatalf("push tampil harus data-only agar onMessageReceived selalu jalan di Android: %+v / %+v", m.Notification, m.Android.Notification)
+	}
+	if m.Data[DataKeyTitle] != "Kabar obat Ibu" || m.Data[DataKeyBody] == "" {
+		t.Fatalf("title/body harus masuk ke data: %v", m.Data)
 	}
 	if m.Android == nil || m.Android.Priority != "high" || m.Android.TTL != nil {
 		t.Fatalf("tanpa TTL dari pemanggil, pakai default FCM: %+v", m.Android)
 	}
 }
 
-func TestBuildMessage_AndroidChannelFromData(t *testing.T) {
-	m := buildMessage("tok", Message{
-		Title: "Penting: Ibu belum menandai obat 07:00", Body: "x",
-		Data: map[string]string{DataKeyChannel: "family_alert_urgent", DataKeyPriority: "URGENT"},
-	})
-	if m.Android.Notification == nil || m.Android.Notification.ChannelID != "family_alert_urgent" {
-		t.Fatalf("channel Android salah: %+v", m.Android.Notification)
-	}
-	if m.Android.Priority != "high" {
-		t.Fatalf("prioritas high harus tetap: %+v", m.Android)
-	}
-
-	// Data message tidak punya blok notifikasi, jadi channel diabaikan.
-	dm := buildMessage("tok", Message{Data: map[string]string{DataKeyChannel: "family_alert"}})
-	if dm.Android.Notification != nil {
-		t.Fatalf("data message tidak boleh punya AndroidNotification: %+v", dm.Android.Notification)
-	}
-}
-
-func TestBuildMessage_TagFromOccurrenceID(t *testing.T) {
+func TestBuildMessage_AndroidChannelAndTagStayInData(t *testing.T) {
 	occ := "01a0e77c-0000-7000-8000-0000000000aa"
-	noReport := buildMessage("tok", Message{Title: "Belum ada kabar", Body: "x",
-		Data: map[string]string{"type": "NO_REPORT", DataKeyOccurrenceID: occ}})
-	late := buildMessage("tok", Message{Title: "Kabar susulan", Body: "x",
-		Data: map[string]string{"type": "LATE_REPORT", DataKeyOccurrenceID: occ, DataKeyChannel: "family_alert"}})
-
-	// Tanpa channel pun tag tetap dipasang: kabar susulan harus menimpa kabar sebelumnya.
-	if noReport.Android.Notification == nil || noReport.Android.Notification.Tag != occ {
-		t.Fatalf("tag NO_REPORT harus occurrence_id: %+v", noReport.Android.Notification)
+	m := buildMessage("tok", Message{
+		Title: "Penting: Ibu belum menandai obat 07:00",
+		Body:  "x",
+		Data:  map[string]string{DataKeyChannel: "family_alert_urgent", DataKeyPriority: "URGENT", DataKeyOccurrenceID: occ},
+	})
+	if m.Data[DataKeyChannel] != "family_alert_urgent" || m.Data[DataKeyOccurrenceID] != occ {
+		t.Fatalf("channel dan tag occurrence_id harus tetap berada di data: %v", m.Data)
 	}
-	if late.Android.Notification.Tag != occ || late.Android.Notification.ChannelID != "family_alert" {
-		t.Fatalf("LATE_REPORT harus punya tag yang sama dan channel tetap: %+v", late.Android.Notification)
-	}
-
-	// Notifikasi di luar dosis tidak punya tag: tiap kabar tampil sendiri.
-	other := buildMessage("tok", Message{Title: "Kode diklaim", Body: "x", Data: map[string]string{"type": "link_claimed"}})
-	if other.Android.Notification != nil {
-		t.Fatalf("tanpa occurrence_id dan channel, AndroidNotification tidak perlu: %+v", other.Android.Notification)
-	}
-
-	// Data message tidak tampil, jadi tag diabaikan.
-	dm := buildMessage("tok", Message{Data: map[string]string{DataKeyOccurrenceID: occ}})
-	if dm.Android.Notification != nil {
-		t.Fatalf("data message tidak boleh punya AndroidNotification: %+v", dm.Android.Notification)
+	if m.Android.Notification != nil {
+		t.Fatalf("AndroidNotification tidak dipakai pada mode data-only: %+v", m.Android.Notification)
 	}
 }
 

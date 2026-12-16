@@ -1,4 +1,7 @@
 services:
+  # ============================================================================
+  # Infrastruktur Inti (nyala default lewat `docker compose up -d` / `make db-up`)
+  # ============================================================================
   postgres:
     image: postgres:16-alpine
     container_name: postgres_app_kita
@@ -11,6 +14,11 @@ services:
       - "5432:5432"
     volumes:
       - postgres_baru_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d database_app_kita"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   pgadmin:
     image: dpage/pgadmin4
@@ -22,10 +30,9 @@ services:
     ports:
       - "5050:80"
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
 
-  # Penyimpanan penghitung rate limit bersama. Opsional di dev: tanpa REDIS_HOST, API jatuh ke
-  # storage memori. Wajib kalau API jalan lebih dari satu instance (lihat README §Rate limit).
   redis:
     image: redis:7-alpine
     container_name: redis_app_kita
@@ -34,7 +41,139 @@ services:
       - "6379:6379"
     volumes:
       - redis_app_kita_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ============================================================================
+  # Backend Containerized (opsional: `docker compose --profile api up -d --build`)
+  # Catatan: matikan dulu `make run` lokal agar port 8080 tidak bentrok.
+  # ============================================================================
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: migrate_app_kita
+    profiles: ["api"]
+    env_file:
+      - .env
+    environment:
+      # Di dalam network Docker, alamat Postgres adalah nama service-nya ("postgres"), bukan localhost.
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+    entrypoint: ["/app/migrate", "up"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: api_app_kita
+    profiles: ["api"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PORT: "8080"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private.pem
+      FIREBASE_CREDENTIALS: /run/secrets/serviceAccountKey.json
+      LOG_FILE: /var/log/appkita/api.log
+    ports:
+      - "8080:8080"
+    volumes:
+      # Kredensial dipasang read-only saat runtime, TIDAK pernah dibakar ke dalam image Docker.
+      - ./jwt_private.pem:/run/secrets/jwt_private.pem:ro
+      - ./serviceAccountKey.json:/run/secrets/serviceAccountKey.json:ro
+      - ./logs:/var/log/appkita
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # ============================================================================
+  # Monitoring Stack - PLG (opsional: `docker compose --profile monitoring up -d`)
+  # Prometheus (:9090) + Loki (:3100) + Promtail + Grafana (:3000) dalam 1 layar.
+  # ============================================================================
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus_app_kita
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=7d"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_app_kita_data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: loki_app_kita
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./monitoring/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki_app_kita_data:/loki
+
+  promtail:
+    image: grafana/promtail:3.3.2
+    container_name: promtail_app_kita
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/promtail/config.yml"]
+    volumes:
+      - ./monitoring/promtail-config.yml:/etc/promtail/config.yml:ro
+      - ./logs:/var/log/appkita:ro
+    depends_on:
+      - loki
+
+  grafana:
+    image: grafana/grafana-oss:11.4.0
+    container_name: grafana_app_kita
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      # Memudahkan akses viewer lokal di http://localhost:3000 tanpa login berulang;
+      # tetap bisa login sebagai admin/admin jika ingin mengedit panel.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/app-kita-overview.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_app_kita_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
 
 volumes:
   postgres_baru_data:
   redis_app_kita_data:
+  prometheus_app_kita_data:
+  loki_app_kita_data:
+  grafana_app_kita_data:

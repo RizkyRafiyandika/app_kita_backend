@@ -2,6 +2,7 @@ package routes
 
 import (
 	"app-kita/internal/authn"
+	"app-kita/internal/cache"
 	"app-kita/internal/config"
 	"app-kita/internal/handler"
 	"app-kita/internal/mailer"
@@ -23,12 +24,35 @@ import (
 //   - route admin didaftarkan SEBELUM grup /api/v1 supaya tidak ikut diwajibkan X-Device-ID;
 //   - jangan pernah membuat api.Group("", requireAuth, ...) -- itu memasang requireAuth ke semua
 //     route /api/v1 yang ditambahkan sesudahnya. Pasang middleware per route atau per prefix.
+// Options menampung dependensi opsional lintas-fitur (cache Redis, health/readiness handler).
+type Options struct {
+	Cache  cache.Store
+	Health *handler.HealthHandler
+}
+
 func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, mail mailer.Mailer, jwtCfg config.JWTConfig, limiter ratelimit.Limiter) {
-	health := func(c fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "ok", "message": "App-Kita Backend is running"})
+	SetupRoutesWithOptions(app, db, notif, mail, jwtCfg, limiter, Options{})
+}
+
+// SetupRoutesWithCache menjaga kompatibilitas dengan pemanggil lama yang hanya mengirim cacheStore.
+func SetupRoutesWithCache(app *fiber.App, db *gorm.DB, notif notifier.Notifier, mail mailer.Mailer, jwtCfg config.JWTConfig, limiter ratelimit.Limiter, cacheStore cache.Store) {
+	SetupRoutesWithOptions(app, db, notif, mail, jwtCfg, limiter, Options{Cache: cacheStore})
+}
+
+// SetupRoutesWithOptions memasang seluruh route, probe liveness/readiness, cache, dan admin telemetry.
+func SetupRoutesWithOptions(app *fiber.App, db *gorm.DB, notif notifier.Notifier, mail mailer.Mailer, jwtCfg config.JWTConfig, limiter ratelimit.Limiter, opts Options) {
+	cacheStore := opts.Cache
+	if cacheStore == nil {
+		cacheStore = cache.NoopStore{}
 	}
-	app.Get("/health", health)
-	app.Get("/healthz", health) // nama di PRD Lampiran A #1
+	health := opts.Health
+	if health == nil {
+		health = handler.NewHealthHandler(db, nil, cacheStore, nil)
+	}
+
+	app.Get("/health", health.Live)
+	app.Get("/healthz", health.Live)  // liveness probe (PRD Lampiran A #1)
+	app.Get("/readyz", health.Ready)  // readiness probe (cek draining + Postgres + Redis)
 
 	// Admin (§17, Lampiran A #10): dijaga X-Admin-Key, tanpa X-Device-ID karena pemanggilnya
 	// bukan instalasi aplikasi.
@@ -37,6 +61,8 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, mail mail
 	admin := app.Group("/api/v1/admin", middleware.RequireAdminKey())
 	admin.Get("/reliability", canaryHandler.Reliability)
 	admin.Get("/metrics", adminHandler.Metrics)
+	admin.Get("/runtime", health.Runtime)
+	admin.Get("/prometheus", health.Prometheus)
 
 	api := app.Group("/api/v1", middleware.RequireDeviceID())
 
@@ -44,7 +70,9 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, mail mail
 	authSvc := service.NewAuthService(repository.NewAuthRepository(db), signer, service.AuthConfig{})
 	authHandler := handler.NewAuthHandler(authSvc, signer.JWKS())
 	requireAuth := middleware.RequireAuth(signer.Verifier())
-	requireActiveSession := middleware.RequireActiveSession(authSvc)
+	sessionCache := cache.NewSessionCache(authSvc, cacheStore, 0)
+	cache.RegisterHooks(cacheStore, sessionCache)
+	requireActiveSession := middleware.RequireActiveSession(sessionCache)
 
 	app.Get("/.well-known/jwks.json", authHandler.JWKS)
 
@@ -115,18 +143,23 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, mail mail
 	devices.Post("/transfer/:id/email-confirm",
 		middleware.LimitByUser(limiter, "transfer-email-confirm", emailConfirmRule), emailHandler.ConfirmTransferCode)
 
+	linkRepo := repository.NewFamilyLinkRepository(db)
+	userRepo := repository.NewUserRepository(db)
+
 	// Sync push-only dari HP Patient (§12.4, §14.9).
-	syncHandler := handler.NewSyncHandler(service.NewSyncService(repository.NewSyncRepository(db)))
+	syncHandler := handler.NewSyncHandler(service.NewSyncServiceWithLinks(repository.NewSyncRepository(db), linkRepo))
 	api.Post("/sync", requireAuth, requireActiveSession, syncHandler.Sync)
 
 	// Linking keluarga (§12.2, §12.6) + endpoint Observer read-only.
-	linkRepo := repository.NewFamilyLinkRepository(db)
-	userRepo := repository.NewUserRepository(db)
+	manageRepo := repository.NewManageRepository(db)
 	linkSvc := service.NewFamilyLinkService(linkRepo, userRepo)
-	observedSvc := service.NewObservedService(linkRepo, repository.NewOccurrenceRepository(db), userRepo, deviceRepo)
+	observedSvc := service.NewCachedObservedService(
+		service.NewObservedServiceWithManage(linkRepo, repository.NewOccurrenceRepository(db), userRepo, deviceRepo, manageRepo),
+		cacheStore,
+	)
 	linkHandler := handler.NewFamilyLinkHandler(linkSvc, observedSvc)
 
-	manageSvc := service.NewManageService(repository.NewManageRepository(db), linkRepo)
+	manageSvc := service.NewManageService(manageRepo, linkRepo)
 	manageHandler := handler.NewManageHandler(manageSvc, linkSvc)
 
 	// Aksi Patient yang mengubah relasi butuh sesi aktif (pencabutan login berlaku seketika).
@@ -146,6 +179,8 @@ func SetupRoutes(app *fiber.App, db *gorm.DB, notif notifier.Notifier, mail mail
 
 	// Observer membaca data patient. ReBAC dicek service tiap request (revoke seketika), jadi cukup
 	// lapis 3 (JWT) -- lihat docs/auth.md §1.9.
+	api.Get("/family/overview", requireAuth, linkHandler.FamilyOverview)
+	api.Post("/alerts/read-all", requireAuth, requireActiveSession, linkHandler.MarkAlertsReadAll)
 	api.Get("/observed", requireAuth, linkHandler.ListObserved)
 	api.Get("/observed/:patient_id/today", requireAuth, linkHandler.ObservedToday)
 	api.Get("/observed/:patient_id/history", requireAuth, linkHandler.ObservedHistory)

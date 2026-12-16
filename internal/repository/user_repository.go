@@ -3,6 +3,7 @@ package repository
 import (
 	"app-kita/internal/model"
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -15,6 +16,8 @@ type UserRepository interface {
 	DisplayName(ctx context.Context, id string) (string, error)
 	// HasManagePin: Patient sudah mengaktifkan PIN Penanggung Jawab (§6.4).
 	HasManagePin(ctx context.Context, id string) (bool, error)
+	// MarkAlertsRead mencatat waktu terakhir pengguna menandai notifikasi lonceng sudah dibaca.
+	MarkAlertsRead(ctx context.Context, id string, at time.Time) error
 }
 
 type userRepository struct {
@@ -47,4 +50,10 @@ func (r *userRepository) HasManagePin(ctx context.Context, id string) (bool, err
 		Where("id = ? AND manage_pin_hash IS NOT NULL", id).
 		Count(&n).Error
 	return n > 0, err
+}
+
+func (r *userRepository) MarkAlertsRead(ctx context.Context, id string, at time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.User{}).
+		Where("id = ?", id).
+		Update("alerts_read_at", at).Error
 }

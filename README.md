@@ -5,6 +5,10 @@ REST API untuk App Kita. Go + Fiber v3 + GORM + PostgreSQL.
 Repo ini terpisah dari frontend Android (`../app_kita`) supaya bisa dikerjakan
 independen (branch, CI, dan deploy sendiri).
 
+> **Dokumentasi Arsitektur & Operasional:**
+> - [Arsitektur Sistem & ADR](docs/ARCHITECTURE_AND_ADR.md) — diagram end-to-end (Offline-First Sync, Transactional Outbox, Redis Cache/Lock/PubSub, PLG Monitoring, Docker & CI/CD).
+> - [Panduan Operasional & Runbook](docs/RUNBOOK.md) — cheat sheet dev harian, debug/tracing `request_id`, hemat baterai, simulasi Docker, CI/CD, dan checklist deploy cloud.
+
 ## Struktur
 
 ```

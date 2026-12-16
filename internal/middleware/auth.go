@@ -38,17 +38,31 @@ type SessionChecker interface {
 	CheckSession(ctx context.Context, sessionID string) error
 }
 
+// UserSessionChecker adalah ekstensi opsional (diimplementasikan cache.SessionCache) yang
+// memanfaatkan userID untuk cache sesi aktif ber-versi (O(1) invalidation saat logout/revoke).
+type UserSessionChecker interface {
+	SessionChecker
+	CheckUserSession(ctx context.Context, userID, sessionID string) error
+}
+
 // RequireActiveSession dipasang setelah RequireAuth di route yang mengubah data sensitif.
 // JWT tetap sah sampai kedaluwarsa walaupun sesinya sudah dicabut; middleware ini menambah satu
-// lookup DB supaya logout / pencabutan berlaku seketika di route tersebut.
+// lookup (Redis cache -> DB) supaya logout / pencabutan berlaku seketika di route tersebut.
 func RequireActiveSession(checker SessionChecker) fiber.Handler {
+	userChecker, hasUserChecker := checker.(UserSessionChecker)
 	return func(c fiber.Ctx) error {
 		p := CurrentUser(c)
 		if p.SessionID == "" {
 			// RequireAuth belum dipasang di depan middleware ini: salah susun route.
 			return Unauthorized(c, "token_missing", "Header Authorization: Bearer <access_token> wajib diisi")
 		}
-		if err := checker.CheckSession(c.Context(), p.SessionID); err != nil {
+		var err error
+		if hasUserChecker && p.UserID != "" {
+			err = userChecker.CheckUserSession(c.Context(), p.UserID, p.SessionID)
+		} else {
+			err = checker.CheckSession(c.Context(), p.SessionID)
+		}
+		if err != nil {
 			return authFailure(c, err)
 		}
 		return c.Next()

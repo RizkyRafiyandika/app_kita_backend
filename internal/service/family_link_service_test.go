@@ -41,6 +41,9 @@ func (f *fakeUsers) DisplayName(ctx context.Context, id string) (string, error) 
 func (f *fakeUsers) HasManagePin(ctx context.Context, id string) (bool, error) {
 	return f.pins[id], nil
 }
+func (f *fakeUsers) MarkAlertsRead(ctx context.Context, id string, at time.Time) error {
+	return nil
+}
 
 func newFakeLinkRepo() *fakeLinkRepo {
 	return &fakeLinkRepo{links: map[string]*model.FamilyLink{}}
@@ -285,6 +288,9 @@ func TestFamilyLink_Claim_NormalizesCodeAndNotifiesPatient(t *testing.T) {
 		repo.outbox[0].Payload.Data["type"] != "link_claimed" || !strings.HasPrefix(repo.outbox[0].Payload.Body, "Budi ingin memantau jadwal obat kamu") {
 		t.Fatalf("Patient harus diberi tahu lewat outbox: %+v", repo.outbox)
 	}
+	if repo.outbox[0].Payload.Data["dialog"] != "1" || repo.outbox[0].Payload.Data["dialog_mode"] != "link_approval" {
+		t.Fatalf("metadata dialog link_claimed tidak lengkap: %+v", repo.outbox[0].Payload.Data)
+	}
 }
 
 // L7: Observer yang sudah memantau tidak bisa mengklaim lagi, dan kodenya tidak terbakar.
@@ -305,6 +311,39 @@ func TestFamilyLink_Claim_AlreadyMonitored(t *testing.T) {
 	}
 	if repo.links[inv2.LinkID].Status != model.LinkPending || repo.links[inv2.LinkID].InviteCodeHash == nil {
 		t.Fatal("kode kedua tidak boleh terbakar oleh klaim yang ditolak")
+	}
+}
+
+func TestFamilyLink_ApproveAndSetLevel_EnqueueSilentObserverRefresh(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeLinkRepo()
+	svc := service.NewFamilyLinkService(repo, newFakeUsers())
+
+	inv, _ := svc.Invite(ctx, patientA)
+	res, _ := svc.Claim(ctx, observerB, inv.Code)
+	before := len(repo.outbox)
+
+	if err := svc.Approve(ctx, patientA, res.LinkID); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if len(repo.outbox) != before+1 {
+		t.Fatalf("approve harus mengirim silent refresh ke observer, outbox=%d", len(repo.outbox))
+	}
+	appr := repo.outbox[len(repo.outbox)-1]
+	if appr.TargetUserID != observerB || appr.Payload.Title != "" || appr.Payload.Body != "" ||
+		appr.Payload.Data["refresh"] != "family_and_observed" || appr.Payload.Data["patient_id"] != patientA {
+		t.Fatalf("payload silent refresh approve salah: %+v", appr)
+	}
+
+	if err := svc.SetLevel(ctx, patientA, res.LinkID, model.LevelViewFull); err != nil {
+		t.Fatalf("set level: %v", err)
+	}
+	if len(repo.outbox) != before+2 {
+		t.Fatalf("set level harus mengirim silent refresh ke observer, outbox=%d", len(repo.outbox))
+	}
+	lvl := repo.outbox[len(repo.outbox)-1]
+	if lvl.TargetUserID != observerB || lvl.Payload.Title != "" || lvl.Payload.Data["refresh"] != "family_and_observed" {
+		t.Fatalf("payload silent refresh set level salah: %+v", lvl)
 	}
 }
 

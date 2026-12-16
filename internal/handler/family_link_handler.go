@@ -123,6 +123,30 @@ func (h *FamilyLinkHandler) ObservedHistory(c fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "data": data})
 }
 
+// FamilyOverview: GET /family/overview -- ringkasan keluarga & status harian semua anggota aktif
+// dalam 1 request untuk Beranda & tab Keluarga.
+func (h *FamilyLinkHandler) FamilyOverview(c fiber.Ctx) error {
+	p := middleware.CurrentUser(c)
+	data, err := h.observed.Overview(c.Context(), p.UserID)
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "data": data})
+}
+
+// MarkAlertsReadAll: POST /alerts/read-all -- simpan waktu baca lonceng notifikasi di server.
+func (h *FamilyLinkHandler) MarkAlertsReadAll(c fiber.Ctx) error {
+	p := middleware.CurrentUser(c)
+	readAt, err := h.observed.MarkAlertsRead(c.Context(), p.UserID)
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status": "success",
+		"data":   fiber.Map{"alerts_read_at": readAt},
+	})
+}
+
 func linkError(c fiber.Ctx, err error) error {
 	switch {
 	case errors.Is(err, service.ErrValidation):

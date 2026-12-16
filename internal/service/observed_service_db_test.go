@@ -267,3 +267,67 @@ func TestObservedDB_StaleData_ShowsNoReport(t *testing.T) {
 		t.Fatalf("status per item salah: %v", statuses)
 	}
 }
+
+func TestObservedDB_History_StreakAndAdherencePercent(t *testing.T) {
+	ctx := context.Background()
+	f := newObservedFixture(t, model.LevelViewFull)
+
+	todayNoon, _ := time.Parse("2006-01-02 15:04", f.todayLocal+" 12:00")
+	// 2 hari beruntun sempurna (kemarin & 2 hari lalu), hari ke-3 missed -> streak = 2.
+	// Hari ini ada 1 pending -> dilewati (tidak memutus streak kemarin).
+	day0 := todayNoon.Add(-localShift)
+	day1 := todayNoon.AddDate(0, 0, -1).Add(-localShift)
+	day2 := todayNoon.AddDate(0, 0, -2).Add(-localShift)
+	day3 := todayNoon.AddDate(0, 0, -3).Add(-localShift)
+
+	seedLocalOcc(t, f.tx, f.patient, f.device, f.item, day0.Add(2*time.Hour), model.OutcomeNone, model.DeliveryUnknown, true) // upcoming hari ini
+	seedLocalOcc(t, f.tx, f.patient, f.device, f.item, day1, model.OutcomeTaken, model.DeliveryShown, true)
+	seedLocalOcc(t, f.tx, f.patient, f.device, f.item, day2, model.OutcomeTaken, model.DeliveryShown, true)
+	seedLocalOcc(t, f.tx, f.patient, f.device, f.item, day3, model.OutcomeNone, model.DeliveryShown, true) // missed
+
+	got, err := f.svc.History(ctx, f.observer, f.patient, 7)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	if got.StreakDays != 2 {
+		t.Fatalf("streak mau 2, dapat %d", got.StreakDays)
+	}
+	// 2 taken / (2 taken + 1 missed) -> 2 * 100 / 3 = 66% (selaras rumus integer client)
+	if got.AdherencePercent == nil || *got.AdherencePercent != 66 {
+		t.Fatalf("adherence_percent mau 66, dapat %v", got.AdherencePercent)
+	}
+}
+
+func TestObservedDB_OverviewAndMarkAlertsRead(t *testing.T) {
+	ctx := context.Background()
+	f := newObservedFixture(t, model.LevelViewFull)
+
+	// Buat device patient diam 13 jam (CONTACT_LOST) -> deterministik memicu need_check_count = 1 kapan pun test berjalan.
+	f.tx.Exec(`UPDATE devices SET last_seen_at = now() - interval '13 hours' WHERE id = ?`, f.device)
+
+	ov, err := f.svc.Overview(ctx, f.observer)
+	if err != nil {
+		t.Fatalf("Overview: %v", err)
+	}
+	if len(ov.Observed) != 1 || ov.Summary.WatchingCount != 1 || ov.Summary.ConnectedPeopleCount != 1 {
+		t.Fatalf("mau 1 observed di overview, dapat %+v", ov)
+	}
+	if _, ok := ov.ObservedToday[f.patient]; !ok {
+		t.Fatalf("observed_today harus memuat patient %s", f.patient)
+	}
+	if ov.Summary.NeedCheckCount != 1 {
+		t.Fatalf("patient CONTACT_LOST harus terhitung need_check_count=1, dapat %+v", ov.Summary)
+	}
+	if ov.AlertsReadAt != nil {
+		t.Fatalf("sebelum dibaca, alerts_read_at harus nil, dapat %v", ov.AlertsReadAt)
+	}
+
+	readAt, err := f.svc.MarkAlertsRead(ctx, f.observer)
+	if err != nil || readAt.IsZero() {
+		t.Fatalf("MarkAlertsRead: %v %v", readAt, err)
+	}
+	ov2, err := f.svc.Overview(ctx, f.observer)
+	if err != nil || ov2.AlertsReadAt == nil {
+		t.Fatalf("setelah MarkAlertsRead, alerts_read_at harus terisi: %+v err=%v", ov2, err)
+	}
+}

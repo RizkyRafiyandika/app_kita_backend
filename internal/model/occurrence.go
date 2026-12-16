@@ -35,7 +35,7 @@ type Occurrence struct {
 	FiredAt        *time.Time `json:"fired_at"`
 	Outcome        string     `gorm:"not null;default:NONE" json:"outcome"`
 	ActedAt        *time.Time `json:"acted_at"`
-	NotifyObserver bool       `gorm:"not null;default:true" json:"notify_observer"`
+	NotifyObserver bool       `gorm:"not null" json:"notify_observer"`
 	OriginDevice   string     `gorm:"type:uuid;not null" json:"origin_device"`
 	Device         *Device    `gorm:"foreignKey:OriginDevice" json:"-"`
 	ClientRev      int64      `gorm:"not null;default:0" json:"client_rev"`

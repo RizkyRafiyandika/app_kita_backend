@@ -22,6 +22,10 @@ func RequireAdminKey() fiber.Handler {
 			return forbiddenAdmin(c, "endpoint admin dinonaktifkan (ADMIN_API_KEY belum diset)")
 		}
 		got := c.Get(HeaderXAdminKey)
+		if got == "" {
+			// Mendukung header standar Prometheus (`authorization: { type: Bearer, credentials: ... }`).
+			got, _ = bearerToken(c.Get(fiber.HeaderAuthorization))
+		}
 		if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
 			return forbiddenAdmin(c, "kunci admin tidak valid")
 		}

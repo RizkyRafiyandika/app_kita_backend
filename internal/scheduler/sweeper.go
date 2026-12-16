@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"app-kita/internal/cache"
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
@@ -23,15 +24,30 @@ const (
 )
 
 type Sweeper struct {
-	db  *gorm.DB
-	now func() time.Time
+	db      *gorm.DB
+	now     func() time.Time
+	locker  cache.Locker
+	lockKey string
+	lockTTL time.Duration
 }
 
 func NewSweeper(db *gorm.DB) *Sweeper {
 	return &Sweeper{
-		db:  db,
-		now: func() time.Time { return time.Now().UTC() },
+		db:     db,
+		now:    func() time.Time { return time.Now().UTC() },
+		locker: cache.NoopLocker{},
 	}
+}
+
+// WithLocker memasang distributed lock (mis. Redis SET NX EX) agar hanya 1 instance API
+// yang menjalankan sweep dalam satu periode saat backend diskalakan multi-instance.
+func (s *Sweeper) WithLocker(l cache.Locker, key string, ttl time.Duration) *Sweeper {
+	if l != nil {
+		s.locker = l
+		s.lockKey = key
+		s.lockTTL = ttl
+	}
+	return s
 }
 
 func (s *Sweeper) SetNow(fn func() time.Time) { s.now = fn }
@@ -376,6 +392,23 @@ func priorityOrDefault(p string) string {
 	return p
 }
 
+// TickLocked mencoba mengambil distributed lock sebelum menjalankan Tick. Jika instance lain
+// sedang memegang lock, panggilan ini dilewati tanpa error (acquired=false).
+func (s *Sweeper) TickLocked(ctx context.Context) (int, bool, error) {
+	if s.locker != nil && s.lockKey != "" && s.lockTTL > 0 {
+		release, ok, err := s.locker.Acquire(ctx, s.lockKey, s.lockTTL)
+		if err != nil {
+			slog.Warn("sweeper: gagal ambil distributed lock, lanjut fail-open", "key", s.lockKey, "err", err)
+		} else if !ok {
+			return 0, false, nil
+		} else {
+			defer release(context.Background())
+		}
+	}
+	n, err := s.Tick(ctx)
+	return n, true, err
+}
+
 func (s *Sweeper) Start(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -385,12 +418,12 @@ func (s *Sweeper) Start(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			n, err := s.Tick(ctx)
+			n, ran, err := s.TickLocked(ctx)
 			if err != nil {
 				slog.Error("sweeper tick gagal", "err", err)
 				continue
 			}
-			if n > 0 {
+			if ran && n > 0 {
 				slog.Info("sweeper menulis notifikasi ke outbox", "jumlah", n)
 			}
 		}

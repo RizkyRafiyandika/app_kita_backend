@@ -1,6 +1,7 @@
 package service
 
 import (
+	"app-kita/internal/cache"
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
@@ -169,6 +170,12 @@ func (s *manageService) CreateProposal(ctx context.Context, proposedBy string, r
 		}
 
 		// 6) Beri tahu HP Patient lewat outbox yang sudah ada (dedupe = proposal_id).
+		// Kirim juga field usulan (tanpa nama obat asli karena nama lokal hanya di HP Patient)
+		// supaya dialog foreground di HP Patient bisa langsung menampilkan perbandingan & terima/tolak.
+		observerName, _ := tx.GetDisplayName(ctx, proposedBy)
+		if strings.TrimSpace(observerName) == "" {
+			observerName = "Penanggung jawab"
+		}
 		msg := notifier.Render(ctx, model.TplProposalCreated, nil)
 		if err := tx.EnqueueOutbox(ctx, &model.NotificationOutbox{
 			ID: newID(), TargetUserID: patientID,
@@ -176,11 +183,17 @@ func (s *manageService) CreateProposal(ctx context.Context, proposedBy string, r
 			Payload: model.NotifPayload{
 				Title: msg.Title,
 				Body:  msg.Body,
-				Data: map[string]string{
-					"proposal_id": p.ID, "type": "edit_proposal",
-					notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
-					notifier.DataKeyRoute:   notifier.RouteFamily,
-				},
+				Data: notifier.WithTemplateDialog(msg, map[string]string{
+					"type": "edit_proposal", "proposal_id": p.ID,
+					"item_id": p.ItemID, "field": p.Field,
+					"proposed_value": string(p.ProposedValue),
+					"expires_at":     p.ExpiresAt.UTC().Format(time.RFC3339),
+					"observer_name":  observerName,
+					notifier.DataKeyChannel:   model.AndroidChannelFamilyAlert,
+					notifier.DataKeyRoute:     notifier.RouteFamily,
+					notifier.DataKeyRefresh:   "proposal",
+					notifier.DataKeyDedupeKey: "proposal:" + p.ID,
+				}),
 			},
 		}); err != nil {
 			return err
@@ -194,6 +207,10 @@ func (s *manageService) CreateProposal(ctx context.Context, proposedBy string, r
 	if denied != nil {
 		return nil, denied
 	}
+	if created != nil {
+		cache.InvalidateFamilyUsers(ctx, created.PatientID)
+	}
+	notifier.WakeOutbox()
 	return created, nil
 }
 
@@ -260,6 +277,8 @@ func (s *manageService) Resolve(ctx context.Context, patientID, proposalID, deci
 	if err != nil {
 		return err
 	}
+	cache.InvalidateFamilyUsers(ctx, patientID)
+	notifier.WakeOutbox()
 	return denied
 }
 
@@ -279,6 +298,9 @@ func (s *manageService) ExpireOverdue(ctx context.Context) (int, error) {
 		expired = len(rows)
 		return nil
 	})
+	if err == nil && expired > 0 {
+		notifier.WakeOutbox()
+	}
 	return expired, err
 }
 
@@ -308,12 +330,14 @@ func recordResolution(ctx context.Context, tx repository.ManageRepository, p *mo
 		Payload: model.NotifPayload{
 			Title: msg.Title,
 			Body:  msg.Body,
-			Data: map[string]string{
+			Data: notifier.WithTemplateDialog(msg, map[string]string{
 				"type": "edit_proposal_result", "proposal_id": p.ID,
 				"patient_id": p.PatientID, "status": status,
-				notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
-				notifier.DataKeyRoute:   notifier.RouteObserved(p.PatientID),
-			},
+				notifier.DataKeyChannel:   model.AndroidChannelFamilyAlert,
+				notifier.DataKeyRoute:     notifier.RouteObserved(p.PatientID),
+				notifier.DataKeyRefresh:   "proposal_result",
+				notifier.DataKeyDedupeKey: "proposal_result:" + p.ID + ":" + status,
+			}),
 		},
 	})
 }

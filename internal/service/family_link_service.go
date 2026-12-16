@@ -1,6 +1,7 @@
 package service
 
 import (
+	"app-kita/internal/cache"
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
@@ -158,11 +159,14 @@ func (s *familyLinkService) Claim(ctx context.Context, observerID, code string) 
 			Payload: model.NotifPayload{
 				Title: msg.Title,
 				Body:  msg.Body,
-				Data: map[string]string{
+				Data: notifier.WithTemplateDialog(msg, map[string]string{
 					"type": "link_claimed", "link_id": link.ID,
-					notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
-					notifier.DataKeyRoute:   notifier.RouteFamily,
-				},
+					"observer_name":           observerName,
+					notifier.DataKeyChannel:   model.AndroidChannelFamilyAlert,
+					notifier.DataKeyRoute:     notifier.RouteFamily,
+					notifier.DataKeyRefresh:   "family",
+					notifier.DataKeyDedupeKey: "link_claimed:" + link.ID,
+				}),
 			},
 		}); err != nil {
 			return err
@@ -176,6 +180,8 @@ func (s *familyLinkService) Claim(ctx context.Context, observerID, code string) 
 	if denied != nil {
 		return nil, denied
 	}
+	cache.InvalidateFamilyPatient(ctx, result.PatientID, observerID)
+	notifier.WakeOutbox()
 
 	patientName, err := s.displayName(ctx, result.PatientID)
 	if err != nil {
@@ -189,6 +195,7 @@ func (s *familyLinkService) Claim(ctx context.Context, observerID, code string) 
 // Approve dipakai Patient: ubah relasi 'claimed' menjadi 'active'. Tidak ada auto-approve (§12.2).
 func (s *familyLinkService) Approve(ctx context.Context, patientID, linkID string) error {
 	now := s.now()
+	var observerID string
 	err := s.repo.Transaction(ctx, func(tx repository.FamilyLinkRepository) error {
 		link, err := s.ownedLink(ctx, tx, patientID, linkID)
 		if err != nil {
@@ -203,16 +210,26 @@ func (s *familyLinkService) Approve(ctx context.Context, patientID, linkID strin
 			return err
 		}
 
+		if link.ObserverID != nil {
+			observerID = *link.ObserverID
+		}
 		link.Status = model.LinkActive
 		link.ActivatedAt = &now
 		if err := tx.Update(ctx, link); err != nil {
 			return err
 		}
-		return tx.InsertAudit(ctx, auditRow(link.ID, &patientID, model.AuditApprove, nil, &link.PermissionLevel, now))
+		if err := tx.InsertAudit(ctx, auditRow(link.ID, &patientID, model.AuditApprove, nil, &link.PermissionLevel, now)); err != nil {
+			return err
+		}
+		return enqueueObserverSilentRefresh(ctx, tx, link.ObserverID, patientID, link.ID, "approved")
 	})
 	// Dua approve bersamaan untuk pasangan yang sama: yang kalah menabrak idx_link_active.
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return ErrAlreadyMonitored
+	}
+	if err == nil {
+		cache.InvalidateFamilyPatient(ctx, patientID, observerID)
+		notifier.WakeOutbox()
 	}
 	return err
 }
@@ -247,7 +264,8 @@ func (s *familyLinkService) transitionToRevoked(
 	ctx context.Context, patientID, linkID, action string, now time.Time,
 	checkStatus func(status string) error,
 ) error {
-	return s.repo.Transaction(ctx, func(tx repository.FamilyLinkRepository) error {
+	var observerID string
+	err := s.repo.Transaction(ctx, func(tx repository.FamilyLinkRepository) error {
 		link, err := s.ownedLink(ctx, tx, patientID, linkID)
 		if err != nil {
 			return err
@@ -256,6 +274,9 @@ func (s *familyLinkService) transitionToRevoked(
 			return err
 		}
 
+		if link.ObserverID != nil {
+			observerID = *link.ObserverID
+		}
 		link.Status = model.LinkRevoked
 		link.RevokedAt = &now
 		if err := tx.Update(ctx, link); err != nil {
@@ -266,6 +287,10 @@ func (s *familyLinkService) transitionToRevoked(
 		}
 		return tx.InsertAudit(ctx, auditRow(link.ID, &patientID, action, &link.PermissionLevel, nil, now))
 	})
+	if err == nil {
+		cache.InvalidateFamilyPatient(ctx, patientID, observerID)
+	}
+	return err
 }
 
 func (s *familyLinkService) SetLevel(ctx context.Context, patientID, linkID, level string) error {
@@ -287,7 +312,9 @@ func (s *familyLinkService) SetLevel(ctx context.Context, patientID, linkID, lev
 	}
 
 	now := s.now()
-	return s.repo.Transaction(ctx, func(tx repository.FamilyLinkRepository) error {
+	changed := false
+	var observerID string
+	err := s.repo.Transaction(ctx, func(tx repository.FamilyLinkRepository) error {
 		link, err := s.ownedLink(ctx, tx, patientID, linkID)
 		if err != nil {
 			return err
@@ -300,6 +327,9 @@ func (s *familyLinkService) SetLevel(ctx context.Context, patientID, linkID, lev
 			return nil
 		}
 
+		if link.ObserverID != nil {
+			observerID = *link.ObserverID
+		}
 		link.PermissionLevel = level
 		if err := tx.Update(ctx, link); err != nil {
 			return err
@@ -311,8 +341,17 @@ func (s *familyLinkService) SetLevel(ctx context.Context, patientID, linkID, lev
 			}
 		}
 		to := level
-		return tx.InsertAudit(ctx, auditRow(link.ID, &patientID, model.AuditChangeLevel, &from, &to, now))
+		if err := tx.InsertAudit(ctx, auditRow(link.ID, &patientID, model.AuditChangeLevel, &from, &to, now)); err != nil {
+			return err
+		}
+		changed = true
+		return enqueueObserverSilentRefresh(ctx, tx, link.ObserverID, patientID, link.ID, "level_"+level)
 	})
+	if err == nil && changed {
+		cache.InvalidateFamilyPatient(ctx, patientID, observerID)
+		notifier.WakeOutbox()
+	}
+	return err
 }
 
 func (s *familyLinkService) UpgradeToManage(ctx context.Context, patientID, linkID string) error {
@@ -385,6 +424,32 @@ func auditRow(linkID string, actorID *string, action string, from, to *string, n
 		ToLevel:   to,
 		At:        now,
 	}
+}
+
+// enqueueObserverSilentRefresh mengirim data message senyap (tanpa notifikasi) agar UI Observer
+// yang sedang terbuka langsung menyegarkan izin/status tanpa polling.
+func enqueueObserverSilentRefresh(
+	ctx context.Context,
+	tx repository.FamilyLinkRepository,
+	observerID *string,
+	patientID, linkID, reason string,
+) error {
+	if observerID == nil || *observerID == "" {
+		return nil
+	}
+	return tx.EnqueueOutbox(ctx, &model.NotificationOutbox{
+		ID:           newID(),
+		TargetUserID: *observerID,
+		DedupeKey:    "link_refresh:" + linkID + ":" + reason + ":" + newID(),
+		Payload: model.NotifPayload{
+			Data: map[string]string{
+				"type":       "link_updated",
+				"patient_id": patientID,
+				"refresh":    "family_and_observed",
+			},
+			TTLSeconds: 300,
+		},
+	})
 }
 
 // normalizeCode: kode diketik manusia (atau dibaca dari chat). Huruf kecil, spasi, dan tanda

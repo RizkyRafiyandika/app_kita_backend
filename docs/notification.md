@@ -327,18 +327,19 @@ gagal sementara:
 
 ## 6. Payload FCM untuk Android
 
-Pesan tampil dikirim dengan `notification` (title/body) **dan** `data`; `sync_request` hanya
-`data`. Semua prioritas Android `high`. Teks title/body dirender dari `notification_templates`
-([§10](#10-template-notifikasi)). Klien membedakan jenis lewat `data.type`.
+Pesan tampil dan pesan senyap sama-sama dikirim sebagai **data-only payload** (tanpa blok
+`notification` FCM; `title` dan `body` ditempatkan di `data.title` & `data.body`). Tujuannya
+agar Android selalu memanggil `AppKitaMessagingService.onMessageReceived` saat aplikasi terbuka
+maupun berada di latar belakang untuk merender floating overlay (`SYSTEM_ALERT_WINDOW`) atau
+fallback notifikasi native full-custom `RemoteViews`. Semua prioritas Android `high`. Teks
+`title`/`body` dirender dari `notification_templates` ([§10](#10-template-notifikasi)). Klien
+membedakan jenis lewat `data.type`.
 
 Semua pesan tampil juga membawa `data.channel` (id channel Android: `family_alert`, atau
 `family_alert_urgent` untuk obat URGENT) dan notifikasi dosis/device ke Observer membawa
-`data.priority` (`NORMAL`/`IMPORTANT`/`URGENT`, dari `shared_items.priority`). Server memasang
-`android.notification.channel_id` dari `data.channel`, jadi channel tetap benar walau app di
-background dan notifikasinya ditampilkan sistem. Pesan yang membawa `data.occurrence_id` juga
-dipasangi `android.notification.tag` = `occurrence_id`, jadi kabar baru untuk dosis yang sama
-(`LATE_REPORT` setelah `NO_REPORT`) menimpa kabar lama walau ditampilkan sistem. Saat app
-terbuka, app memasang notifikasinya dengan `(tag, id 0)` yang sama seperti SDK FCM.
+`data.priority` (`NORMAL`/`IMPORTANT`/`URGENT`, dari `shared_items.priority`). Pesan yang
+membawa `data.occurrence_id` dipakai klien sebagai tag notifikasi, jadi kabar baru untuk dosis yang
+sama (`LATE_REPORT` setelah `NO_REPORT`) menimpa kabar lama di Android, tidak menumpuk.
 
 Semua pesan tampil membawa `data.route`: deep link tujuan saat notifikasi diketuk
 (`appkita://...`, kontrak sama dengan `DeepLink` di app; lihat `docs/routing.md` di repo app).
@@ -355,12 +356,16 @@ Data message (`sync_request`) tidak tampil, jadi tanpa rute.
 | `LATE_REPORT` | `occurrence_id`, `patient_id`, `status` (`TAKEN`/`SKIPPED`/`MISSED`/`UNREMINDED`), `acted_at` (kalau ada) | Observer | sweeper (data masuk setelah `NO_REPORT`) | `appkita://keluarga/pantau/{patient_id}` |
 | `sync_request` | `reason` | Patient (**data message**, tidak tampil, TTL 10 menit) | sweeper (data basi saat jendela tutup) | — |
 | `CONTACT_LOST` | `device_id`, `patient_id`, `last_seen_at` | Observer | sweeper | `appkita://keluarga/pantau/{patient_id}` |
-| `link_claimed` | `link_id` | Patient | kode undangan diklaim ([family-link.md](family-link.md)) | `appkita://keluarga` |
-| `observer_deleted` | `link_id` | Patient | Observer menghapus akunnya ([auth.md](auth.md)) | `appkita://keluarga` |
-| `edit_proposal` | `proposal_id` | Patient | proposal baru ([manage.md](manage.md)) | `appkita://keluarga` |
-| `edit_proposal_result` | `proposal_id`, `patient_id`, `status` | Penanggung Jawab | proposal diterapkan/ditolak/kedaluwarsa | `appkita://keluarga/pantau/{patient_id}` |
+| `link_claimed` | `link_id`, `observer_name`, `refresh`, `dialog*` | Patient | kode undangan diklaim ([family-link.md](family-link.md)) | `appkita://keluarga` |
+| `link_updated` | `patient_id`, `refresh` (`family_and_observed`) | Observer (**data message**, tidak tampil, TTL 5 menit) | Patient menyetujui / mengubah level izin | — |
+| `observed_sync` | `patient_id`, `refresh` (`observed_today`) | Observer (**data message**, tidak tampil, TTL 2 menit) | Patient menyinkronkan perubahan obat/dosis (`Accepted > 0`) | — |
+| `observer_deleted` | `link_id`, `refresh`, `dialog*` | Patient | Observer menghapus akunnya ([auth.md](auth.md)) | `appkita://keluarga` |
+| `edit_proposal` | `proposal_id`, `item_id`, `field`, `proposed_value`, `expires_at`, `observer_name`, `refresh`, `dialog*` | Patient | proposal baru ([manage.md](manage.md)) | `appkita://keluarga` |
+| `edit_proposal_result` | `proposal_id`, `patient_id`, `status`, `refresh`, `dialog*` | Penanggung Jawab | proposal diterapkan/ditolak/kedaluwarsa | `appkita://keluarga/pantau/{patient_id}` |
 | `device_transfer_request` | `transfer_id` | HP aktif (lama) akun itu | HP lain minta pindah ([auth.md §3.7](auth.md#37-pindah-hp)) | `appkita://pindah-hp` |
 | `session_revoked` | `reason` (`moved`) | HP lama, walau sudah nonaktif | pindah HP selesai (disetujui / otomatis 24 jam) | `appkita://home` |
+
+Field `dialog*` (diisi dari kolom `dialog_mode`, `dialog_badge`, `dialog_tone`, `dialog_icon`, `dialog_action` pada `notification_templates`, lalu ditambahkan `dialog="1"` dan `dedupe_key`): saat app berada di foreground, klien langsung merender custom dialog tengah layar dari payload ini dan menyembunyikan notifikasi status bar; di luar app tetap memakai notifikasi sistem standar.
 
 Saran untuk klien:
 
@@ -440,14 +445,16 @@ satu tick sweeper + satu tick worker.
 
 ## 10. Template notifikasi
 
-Teks notifikasi tidak ditulis di kode. Semua judul dan isi diambil dari tabel
+Teks notifikasi tidak ditulis di kode. Semua judul, isi, dan metadata dialog foreground diambil dari tabel
 `notification_templates` ([00021](../migrations/00021_create_notification_templates.sql),
-[00024](../migrations/00024_create_device_transfers.sql)), jadi
+[00024](../migrations/00024_create_device_transfers.sql),
+[00029](../migrations/00029_add_template_dialog_metadata.sql)), jadi
 mengubah kata-kata atau menambah varian cukup lewat SQL, tanpa deploy.
 
 ```
 notification_templates  key, locale ('id'), channel (push|local), audience (patient|observer),
-                        title, body, description, updated_at          PK (key, locale)
+                        title, body, description, dialog_mode, dialog_badge, dialog_tone,
+                        dialog_icon, dialog_action, updated_at          PK (key, locale)
 ```
 
 - **`push`**: dirender server ([internal/notifier/templates.go](../internal/notifier/templates.go))

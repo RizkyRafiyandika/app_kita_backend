@@ -1,11 +1,14 @@
 package service
 
 import (
+	"app-kita/internal/cache"
 	"app-kita/internal/model"
+	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"time"
 	"unicode/utf8"
@@ -37,12 +40,19 @@ type SyncService interface {
 }
 
 type syncService struct {
-	repo repository.SyncRepository
-	now  func() time.Time
+	repo  repository.SyncRepository
+	links repository.FamilyLinkRepository
+	now   func() time.Time
 }
 
 func NewSyncService(repo repository.SyncRepository) SyncService {
 	return &syncService{repo: repo, now: func() time.Time { return time.Now().UTC() }}
+}
+
+// NewSyncServiceWithLinks membangunkan layar Observer yang sedang terbuka lewat data message
+// senyap saat Patient menyinkronkan perubahan obat/dosis.
+func NewSyncServiceWithLinks(repo repository.SyncRepository, links repository.FamilyLinkRepository) SyncService {
+	return &syncService{repo: repo, links: links, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // patientID dan deviceID WAJIB dari token (handler ambil dari CurrentUser), bukan dari body --
@@ -69,11 +79,54 @@ func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req 
 		return model.SyncResponse{}, err
 	}
 
+	if s.links != nil {
+		s.notifyAndInvalidateObservers(ctx, patientID, result.Accepted > 0)
+	} else {
+		cache.InvalidateFamilyPatient(ctx, patientID)
+	}
+
 	rejected := result.Rejected
 	if rejected == nil {
 		rejected = []string{}
 	}
 	return model.SyncResponse{Accepted: result.Accepted, Rejected: rejected}, nil
+}
+
+func (s *syncService) notifyAndInvalidateObservers(ctx context.Context, patientID string, sendPush bool) {
+	observerIDs, err := s.links.FindActiveObserverIDs(ctx, patientID)
+	if err != nil {
+		slog.Warn("sync notifyAndInvalidateObservers gagal baca observer", "patient_id", patientID, "err", err)
+		cache.InvalidateFamilyPatient(ctx, patientID)
+		return
+	}
+	// Selalu invalidasi cache keluarga & riwayat patient (termasuk heartbeat karena last_sync_at berubah).
+	cache.InvalidateFamilyPatient(ctx, patientID, observerIDs...)
+	if !sendPush || len(observerIDs) == 0 {
+		return
+	}
+	enqueued := false
+	for _, obsID := range observerIDs {
+		if err := s.links.EnqueueOutbox(ctx, &model.NotificationOutbox{
+			ID:           newID(),
+			TargetUserID: obsID,
+			DedupeKey:    "obs_sync:" + obsID + ":" + patientID + ":" + newID(),
+			Payload: model.NotifPayload{
+				Data: map[string]string{
+					"type":       "observed_sync",
+					"patient_id": patientID,
+					"refresh":    "observed_today",
+				},
+				TTLSeconds: 120,
+			},
+		}); err != nil {
+			slog.Warn("sync notifyActiveObservers gagal enqueue", "observer_id", obsID, "err", err)
+			continue
+		}
+		enqueued = true
+	}
+	if enqueued {
+		notifier.WakeOutbox()
+	}
 }
 
 // validateSync menolak batch yang pasti akan ditolak DB, sebelum transaksi dibuka. Hasilnya 400

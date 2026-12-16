@@ -2,6 +2,7 @@ package service
 
 import (
 	"app-kita/internal/authn"
+	"app-kita/internal/cache"
 	"app-kita/internal/mailer"
 	"app-kita/internal/model"
 	"app-kita/internal/repository"
@@ -147,6 +148,7 @@ func (s *emailService) ConfirmVerification(ctx context.Context, p authn.Principa
 	if !ok {
 		return ErrInvalidOTP
 	}
+	cache.InvalidateSessionUser(ctx, user.ID)
 	return nil
 }
 
@@ -225,6 +227,7 @@ func (s *emailService) ResetPassword(ctx context.Context, req *model.ResetPasswo
 	if !ok {
 		return ErrInvalidOTP
 	}
+	cache.InvalidateSessionUser(ctx, user.ID)
 	return nil
 }
 

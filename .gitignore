@@ -23,6 +23,7 @@ go.work
 
 # Build output
 bin/
+logs/
 
 # Firebase service account (secret)
 serviceAccountKey.json

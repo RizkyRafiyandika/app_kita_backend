@@ -1,0 +1,18 @@
+# Jangan pernah membungkus rahasia/kredensial ke dalam image Docker!
+# File-file ini harus disuntikkan saat runtime lewat environment variable atau volume read-only.
+.env
+.env.*
+!.env.example
+jwt_private.pem
+serviceAccountKey.json
+
+# Artifact dev & git yang tidak dibutuhkan saat compile image.
+.git
+.gitignore
+bin/
+logs/
+docs/
+postman/
+monitoring/
+*.md
+.DS_Store

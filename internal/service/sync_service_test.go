@@ -41,6 +41,39 @@ func TestSync_ValidBatch_ReachesRepo(t *testing.T) {
 	}
 }
 
+func TestSync_NotifiesActiveObserversSilentlyOnlyWhenAccepted(t *testing.T) {
+	ctx := context.Background()
+	links := newFakeLinkRepo()
+	obs := observerB
+	links.links["l1"] = &model.FamilyLink{
+		ID: "l1", PatientID: patientA, ObserverID: &obs,
+		PermissionLevel: model.LevelViewBasic, Status: model.LinkActive,
+	}
+
+	// Batch perubahan sah (Accepted > 0) -> kirim data message senyap ke Observer.
+	svc := service.NewSyncServiceWithLinks(&fakeSyncRepo{}, links)
+	_, err := svc.Sync(ctx, patientA, "d", model.SyncRequest{
+		HorizonUntil: time.Now().Add(14 * 24 * time.Hour),
+		Occurrences:  []model.Occurrence{validOcc()},
+	})
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if len(links.outbox) != 1 || links.outbox[0].TargetUserID != observerB ||
+		links.outbox[0].Payload.Title != "" || links.outbox[0].Payload.Data["refresh"] != "observed_today" {
+		t.Fatalf("sync dengan perubahan harus mengirim silent refresh: %+v", links.outbox)
+	}
+
+	// Heartbeat kosong (Accepted == 0) -> tidak mengirim outbox (hemat bandwidth).
+	before := len(links.outbox)
+	_, err = svc.Sync(ctx, patientA, "d", model.SyncRequest{
+		HorizonUntil: time.Now().Add(14 * 24 * time.Hour),
+	})
+	if err != nil || len(links.outbox) != before {
+		t.Fatalf("sync kosong tidak boleh boros mengirim push: outbox=%d err=%v", len(links.outbox), err)
+	}
+}
+
 func TestSync_InvalidRows_400BeforeRepo(t *testing.T) {
 	long := strings.Repeat("a", 101)
 	loud := "LOUD"

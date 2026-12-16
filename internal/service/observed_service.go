@@ -86,6 +86,16 @@ func (c StatusCounts) Adherence() *float64 {
 	return &v
 }
 
+// AdherencePercent mengembalikan persen kepatuhan bulat (0..100) selaras rumus client.
+func (c StatusCounts) AdherencePercent() *int {
+	denom := c.Taken + c.Skipped + c.Missed
+	if denom == 0 {
+		return nil
+	}
+	v := c.Taken * 100 / denom
+	return &v
+}
+
 func (c *StatusCounts) add(status string) {
 	switch status {
 	case model.StatusTaken:
@@ -112,14 +122,37 @@ type ObservedDay struct {
 
 // ObservedHistory adalah balasan GET /observed/:patient_id/history.
 type ObservedHistory struct {
-	PatientID       string          `json:"patient_id"`
-	PermissionLevel string          `json:"permission_level"`
-	From            string          `json:"from"`
-	To              string          `json:"to"`
-	Totals          StatusCounts    `json:"totals"`
-	Adherence       *float64        `json:"adherence"`
-	Days            []ObservedDay   `json:"days"`
-	Contact         ObservedContact `json:"contact"`
+	PatientID        string          `json:"patient_id"`
+	PermissionLevel  string          `json:"permission_level"`
+	From             string          `json:"from"`
+	To               string          `json:"to"`
+	Totals           StatusCounts    `json:"totals"`
+	Adherence        *float64        `json:"adherence"`
+	AdherencePercent *int            `json:"adherence_percent"`
+	StreakDays       int             `json:"streak_days"`
+	Days             []ObservedDay   `json:"days"`
+	Contact          ObservedContact `json:"contact"`
+}
+
+// FamilyOverviewSummary adalah ringkasan siap tampil untuk kartu Keluarga & header Beranda.
+type FamilyOverviewSummary struct {
+	ConnectedPeopleCount  int `json:"connected_people_count"`
+	WatchingCount         int `json:"watching_count"`
+	WatchersCount         int `json:"watchers_count"`
+	MutualCount           int `json:"mutual_count"`
+	PendingRequestsCount  int `json:"pending_requests_count"`
+	PendingProposalsCount int `json:"pending_proposals_count"`
+	NeedCheckCount        int `json:"need_check_count"`
+}
+
+// FamilyOverview adalah balasan GET /family/overview: menggabungkan daftar observers, observed,
+// status harian semua anggota aktif, dan status baca lonceng dalam 1 request HTTP.
+type FamilyOverview struct {
+	Observers     []model.ObserverView        `json:"observers"`
+	Observed      []model.ObservedPatientView `json:"observed"`
+	ObservedToday map[string]ObservedToday    `json:"observed_today"`
+	Summary       FamilyOverviewSummary       `json:"summary"`
+	AlertsReadAt  *time.Time                  `json:"alerts_read_at"`
 }
 
 type ObservedService interface {
@@ -129,6 +162,10 @@ type ObservedService interface {
 	Today(ctx context.Context, observerID, patientID, date string) (*ObservedToday, error)
 	// History: ringkasan per hari sampai hari ini menurut Patient, maksimal sesuai level.
 	History(ctx context.Context, observerID, patientID string, days int) (*ObservedHistory, error)
+	// Overview: ringkasan keluarga & status harian semua anggota aktif dalam 1 panggilan.
+	Overview(ctx context.Context, userID string) (*FamilyOverview, error)
+	// MarkAlertsRead mencatat bahwa pengguna sudah membaca notifikasi lonceng sampai saat ini.
+	MarkAlertsRead(ctx context.Context, userID string) (time.Time, error)
 }
 
 type observedService struct {
@@ -136,6 +173,7 @@ type observedService struct {
 	occ     repository.OccurrenceRepository
 	users   repository.UserRepository
 	devices repository.DeviceRepository
+	manage  repository.ManageRepository
 	now     func() time.Time
 }
 
@@ -143,6 +181,14 @@ func NewObservedService(links repository.FamilyLinkRepository, occ repository.Oc
 	users repository.UserRepository, devices repository.DeviceRepository) ObservedService {
 	return &observedService{
 		links: links, occ: occ, users: users, devices: devices,
+		now: func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func NewObservedServiceWithManage(links repository.FamilyLinkRepository, occ repository.OccurrenceRepository,
+	users repository.UserRepository, devices repository.DeviceRepository, manage repository.ManageRepository) ObservedService {
+	return &observedService{
+		links: links, occ: occ, users: users, devices: devices, manage: manage,
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -254,8 +300,146 @@ func (s *observedService) History(ctx context.Context, observerID, patientID str
 	return &ObservedHistory{
 		PatientID: patientID, PermissionLevel: link.PermissionLevel,
 		From: from, To: to, Totals: totals, Adherence: totals.Adherence(),
-		Days: out, Contact: contact,
+		AdherencePercent: totals.AdherencePercent(),
+		StreakDays:       computeStreakDays(out),
+		Days:             out, Contact: contact,
 	}, nil
+}
+
+// computeStreakDays menghitung hari beruntun semua dosis diminum mundur dari hari terakhir (hari
+// ini). Hari tanpa jadwal atau hanya berisi unreminded bersifat netral; hari ini yang masih
+// berjalan belum memutus rantai (identik dengan StatsModel.kt di Android).
+func computeStreakDays(days []ObservedDay) int {
+	count := 0
+	for i := len(days) - 1; i >= 0; i-- {
+		c := days[i].Counts
+		expected := c.Taken + c.Skipped + c.Missed + c.NoReport + c.Pending
+		switch {
+		case expected > 0 && c.Taken == expected:
+			count++
+		case expected <= 0:
+			continue
+		case i == len(days)-1:
+			continue
+		default:
+			return count
+		}
+	}
+	return count
+}
+
+func (s *observedService) Overview(ctx context.Context, userID string) (*FamilyOverview, error) {
+	observers, err := s.links.ListObserverViews(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if observers == nil {
+		observers = []model.ObserverView{}
+	}
+
+	observed, err := s.links.ListObservedViews(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if observed == nil {
+		observed = []model.ObservedPatientView{}
+	}
+
+	observedToday := make(map[string]ObservedToday)
+	watchingIDs := make(map[string]struct{})
+	needCheck := 0
+	for _, obs := range observed {
+		if obs.Status != model.LinkActive {
+			continue
+		}
+		watchingIDs[obs.PatientID] = struct{}{}
+		today, err := s.Today(ctx, userID, obs.PatientID, "")
+		if err != nil {
+			if errors.Is(err, ErrLinkForbidden) {
+				continue
+			}
+			slog.WarnContext(ctx, "family overview gagal muat today", "patient_id", obs.PatientID, "err", err)
+			continue
+		}
+		observedToday[obs.PatientID] = *today
+		if todayNeedsCheck(today) {
+			needCheck++
+		}
+	}
+
+	watchersIDs := make(map[string]struct{})
+	pendingRequests := 0
+	for _, o := range observers {
+		switch o.Status {
+		case model.LinkClaimed:
+			pendingRequests++
+		case model.LinkActive:
+			watchersIDs[o.ObserverID] = struct{}{}
+		}
+	}
+
+	people := make(map[string]struct{}, len(watchingIDs)+len(watchersIDs))
+	mutual := 0
+	for id := range watchingIDs {
+		people[id] = struct{}{}
+		if _, ok := watchersIDs[id]; ok {
+			mutual++
+		}
+	}
+	for id := range watchersIDs {
+		people[id] = struct{}{}
+	}
+
+	pendingProposals := 0
+	if s.manage != nil {
+		if props, err := s.manage.ListPendingByPatient(ctx, userID, s.now()); err == nil {
+			pendingProposals = len(props)
+		}
+	}
+
+	var alertsReadAt *time.Time
+	if u, err := s.users.FindByID(ctx, userID); err == nil && u != nil {
+		alertsReadAt = u.AlertsReadAt
+	}
+
+	return &FamilyOverview{
+		Observers:     observers,
+		Observed:      observed,
+		ObservedToday: observedToday,
+		Summary: FamilyOverviewSummary{
+			ConnectedPeopleCount:  len(people),
+			WatchingCount:         len(watchingIDs),
+			WatchersCount:         len(watchersIDs),
+			MutualCount:           mutual,
+			PendingRequestsCount:  pendingRequests,
+			PendingProposalsCount: pendingProposals,
+			NeedCheckCount:        needCheck,
+		},
+		AlertsReadAt: alertsReadAt,
+	}, nil
+}
+
+func (s *observedService) MarkAlertsRead(ctx context.Context, userID string) (time.Time, error) {
+	now := s.now()
+	if err := s.users.MarkAlertsRead(ctx, userID, now); err != nil {
+		return time.Time{}, err
+	}
+	return now, nil
+}
+
+func todayNeedsCheck(t *ObservedToday) bool {
+	if t == nil {
+		return false
+	}
+	if t.Contact.State == model.ContactLost || t.Contact.State == model.ContactNoDevice {
+		return true
+	}
+	for _, it := range t.Items {
+		if it.Status == model.StatusMissed || it.Status == model.StatusNoReport || it.Status == model.StatusUnreminded {
+			return true
+		}
+	}
+	return false
 }
 
 // authorize adalah inti ReBAC: dicek TIAP request supaya revoke berlaku seketika (§12.6). Bacaan

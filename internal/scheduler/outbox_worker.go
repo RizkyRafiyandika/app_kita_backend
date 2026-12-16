@@ -16,6 +16,7 @@ type OutboxWorker struct {
 	devices  repository.DeviceRepository
 	notifier notifier.Notifier
 	now      func() time.Time
+	wake     chan struct{}
 
 	batchSize   int
 	maxBackoff  time.Duration
@@ -28,11 +29,23 @@ func NewOutboxWorker(outbox repository.OutboxRepository, devices repository.Devi
 		devices:    devices,
 		notifier:   n,
 		now:        func() time.Time { return time.Now().UTC() },
+		wake:       make(chan struct{}, 1),
 		batchSize:  50,
 		maxBackoff: 30 * time.Minute,
 		// 12 percobaan dengan backoff 1m..30m ~ 4 jam. Kabar dosis yang lebih tua dari itu sudah
 		// basi; lebih baik berhenti daripada mengirim "obat jam 07:00" keesokan harinya.
 		maxAttempts: 12,
+	}
+}
+
+// Wake memicu Tick secepatnya tanpa menunggu interval ticker (aman dipanggil dari goroutine mana pun).
+func (w *OutboxWorker) Wake() {
+	if w.wake == nil {
+		return
+	}
+	select {
+	case w.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -155,19 +168,25 @@ func (w *OutboxWorker) Start(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	runTick := func() {
+		n, err := w.Tick(ctx)
+		if err != nil {
+			slog.Error("outbox worker tick gagal", "err", err)
+			return
+		}
+		if n > 0 {
+			slog.Info("outbox worker memproses batch", "jumlah", n)
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			n, err := w.Tick(ctx)
-			if err != nil {
-				slog.Error("outbox worker tick gagal", "err", err)
-				continue
-			}
-			if n > 0 {
-				slog.Info("outbox worker memproses batch", "jumlah", n)
-			}
+			runTick()
+		case <-w.wake:
+			runTick()
 		}
 	}
 }

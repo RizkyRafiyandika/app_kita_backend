@@ -17,6 +17,7 @@ type ManageRepository interface {
 	// GetManagePinHashForUpdate sama dengan GetManagePinHash, tapi mengunci baris user sampai
 	// transaksi selesai. Wajib dipanggil di dalam Transaction.
 	GetManagePinHashForUpdate(ctx context.Context, patientID string) (hash string, set bool, err error)
+	GetDisplayName(ctx context.Context, userID string) (string, error)
 
 	// --- pin_attempts (rate limit) ---
 	CountRecentFailedAttempts(ctx context.Context, patientID, actorID string, since time.Time) (int64, error)
@@ -70,6 +71,14 @@ func (r *manageRepository) GetManagePinHashForUpdate(ctx context.Context, patien
 		return "", false, nil
 	}
 	return *u.ManagePinHash, true, nil
+}
+
+func (r *manageRepository) GetDisplayName(ctx context.Context, userID string) (string, error) {
+	var u model.User
+	if err := r.db.WithContext(ctx).Select("display_name").First(&u, "id = ?", userID).Error; err != nil {
+		return "", err
+	}
+	return u.DisplayName, nil
 }
 
 func (r *manageRepository) CountRecentFailedAttempts(ctx context.Context, patientID, actorID string, since time.Time) (int64, error) {

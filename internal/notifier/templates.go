@@ -17,8 +17,40 @@ const templateCacheTTL = 60 * time.Second
 type Vars map[string]string
 
 type Rendered struct {
-	Title string
-	Body  string
+	Title        string
+	Body         string
+	DialogMode   string
+	DialogBadge  string
+	DialogTone   string
+	DialogIcon   string
+	DialogAction string
+}
+
+// WithTemplateDialog menyalin metadata dialog hasil render DB/fallback ke payload data FCM.
+// Jika template tidak menandai dialog_mode, data dikembalikan tanpa flag dialog.
+func WithTemplateDialog(msg Rendered, data map[string]string) map[string]string {
+	out := make(map[string]string, len(data)+6)
+	for k, v := range data {
+		out[k] = v
+	}
+	if msg.DialogMode == "" {
+		return out
+	}
+	out[DataKeyDialog] = "1"
+	out[DataKeyDialogMode] = msg.DialogMode
+	if msg.DialogBadge != "" {
+		out[DataKeyDialogBadge] = msg.DialogBadge
+	}
+	if msg.DialogTone != "" {
+		out[DataKeyDialogTone] = msg.DialogTone
+	}
+	if msg.DialogIcon != "" {
+		out[DataKeyDialogIcon] = msg.DialogIcon
+	}
+	if msg.DialogAction != "" {
+		out[DataKeyDialogAction] = msg.DialogAction
+	}
+	return out
 }
 
 type TemplateSource interface {
@@ -46,7 +78,29 @@ func UseTemplateSource(src TemplateSource) {
 
 func Render(ctx context.Context, key string, vars Vars) Rendered {
 	t := defaultStore.lookup(ctx, key)
-	return Rendered{Title: fill(t.Title, vars), Body: fill(t.Body, vars)}
+	return Rendered{
+		Title:        fill(t.Title, vars),
+		Body:         fill(t.Body, vars),
+		DialogMode:   deref(t.DialogMode),
+		DialogBadge:  fillOpt(t.DialogBadge, vars),
+		DialogTone:   deref(t.DialogTone),
+		DialogIcon:   deref(t.DialogIcon),
+		DialogAction: fillOpt(t.DialogAction, vars),
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func fillOpt(s *string, vars Vars) string {
+	if s == nil || *s == "" {
+		return ""
+	}
+	return fill(*s, vars)
 }
 func RenderForPriority(ctx context.Context, key, priority string, vars Vars) Rendered {
 	if priority == model.PriorityUrgent {

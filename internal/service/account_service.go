@@ -2,6 +2,7 @@ package service
 
 import (
 	"app-kita/internal/authn"
+	"app-kita/internal/cache"
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
@@ -103,11 +104,13 @@ func (s *accountService) DeleteAccount(ctx context.Context, p authn.Principal, p
 					Payload: model.NotifPayload{
 						Title: msg.Title,
 						Body:  msg.Body,
-						Data: map[string]string{
+						Data: notifier.WithTemplateDialog(msg, map[string]string{
 							"type": "observer_deleted", "link_id": l.ID,
-							notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
-							notifier.DataKeyRoute:   notifier.RouteFamily,
-						},
+							notifier.DataKeyChannel:   model.AndroidChannelFamilyAlert,
+							notifier.DataKeyRoute:     notifier.RouteFamily,
+							notifier.DataKeyRefresh:   "family",
+							notifier.DataKeyDedupeKey: "observer_deleted:" + l.ID,
+						}),
 					},
 				}); err != nil {
 					return err
@@ -118,6 +121,11 @@ func (s *accountService) DeleteAccount(ctx context.Context, p authn.Principal, p
 	})
 	if err != nil {
 		return err
+	}
+	if denied == nil {
+		cache.InvalidateSessionUser(ctx, p.UserID)
+		cache.InvalidateFamilyPatient(ctx, p.UserID)
+		notifier.WakeOutbox()
 	}
 	return denied
 }

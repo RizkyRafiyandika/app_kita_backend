@@ -1,0 +1,22 @@
+global:
+  # Di lokal kita pakai 5 detik agar grafik langsung bereaksi cepat saat diuji.
+  # Di production biasanya cukup 15s - 30s.
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: "appkita-api"
+    metrics_path: "/api/v1/admin/prometheus"
+    # Sama dengan ADMIN_API_KEY di .env lokal. Untuk production, gunakan credentials_file / secret manager.
+    authorization:
+      type: Bearer
+      credentials: "dev-admin-key"
+    static_configs:
+      # Target 1: backend yang berjalan di luar Docker lewat `make run` (Mac/Windows/Linux host).
+      - targets: ["host.docker.internal:8080"]
+        labels:
+          mode: "local"
+      # Target 2: backend yang berjalan di dalam container Docker (`docker compose --profile api up`).
+      - targets: ["api:8080"]
+        labels:
+          mode: "docker"

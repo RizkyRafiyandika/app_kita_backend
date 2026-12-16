@@ -3,6 +3,7 @@ package repository_test
 import (
 	"app-kita/internal/model"
 	"app-kita/internal/repository"
+	"app-kita/internal/testdb"
 	"context"
 	"testing"
 	"time"
@@ -226,5 +227,68 @@ func TestOccurrenceRepository_ClaimOverdue(t *testing.T) {
 	}
 	if len(awaiting) != 1 || awaiting[0].ID != alreadyNoReport.ID || awaiting[0].Status != model.StatusMissed {
 		t.Fatalf("awaiting mau [alreadyNoReport MISSED], dapat %+v", awaiting)
+	}
+}
+
+func TestOccurrenceRepository_UpsertPersistsNotifyObserverFalse(t *testing.T) {
+	db := setupTestDB(t)
+	tx := withTx(t, db)
+	ctx := context.Background()
+
+	patient := testdb.User(t, tx)
+	device := testdb.Device(t, tx, patient, time.Now())
+	repo := repository.NewOccurrenceRepository(tx)
+
+	due := time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour)
+	itemID := uuid.NewString()
+	cancelledExistingID := uuid.NewString()
+
+	// Simulasi slot awal (rev 1, notify_observer=true) lalu dibatalkan (rev 2, notify_observer=false).
+	if _, err := repo.Upsert(ctx, &model.Occurrence{
+		ID: cancelledExistingID, PatientID: patient, ItemID: itemID, DueAt: due,
+		WindowMin: 120, LocalLabel: "18:00", LocalDate: model.DateOnly(due),
+		DeliveryState: model.DeliveryUnknown, Outcome: model.OutcomeNone,
+		NotifyObserver: true, OriginDevice: device, ClientRev: 1,
+	}); err != nil {
+		t.Fatalf("seed awal: %v", err)
+	}
+
+	accepted, err := repo.Upsert(ctx, &model.Occurrence{
+		ID: cancelledExistingID, PatientID: patient, ItemID: itemID, DueAt: due,
+		WindowMin: 120, LocalLabel: "18:00", LocalDate: model.DateOnly(due),
+		DeliveryState: model.DeliveryUnknown, Outcome: model.OutcomeNone,
+		NotifyObserver: false, OriginDevice: device, ClientRev: 2,
+	})
+	if err != nil || !accepted {
+		t.Fatalf("upsert pembatalan (rev 2, notify_observer=false): accepted=%v err=%v", accepted, err)
+	}
+
+	// Baris baru langsung notify_observer=false juga tidak boleh jatuh ke DEFAULT true.
+	directFalseID := uuid.NewString()
+	if _, err := repo.Upsert(ctx, &model.Occurrence{
+		ID: directFalseID, PatientID: patient, ItemID: itemID, DueAt: due.Add(24 * time.Hour),
+		WindowMin: 120, LocalLabel: "18:00", LocalDate: model.DateOnly(due.Add(24 * time.Hour)),
+		DeliveryState: model.DeliveryUnknown, Outcome: model.OutcomeNone,
+		NotifyObserver: false, OriginDevice: device, ClientRev: 2,
+	}); err != nil {
+		t.Fatalf("insert langsung notify_observer=false: %v", err)
+	}
+
+	for _, id := range []string{cancelledExistingID, directFalseID} {
+		got, err := repo.FindByID(ctx, id)
+		if err != nil {
+			t.Fatalf("find %s: %v", id, err)
+		}
+		if got.NotifyObserver {
+			t.Fatalf("occurrence %s harus notify_observer=false, dapat true", id)
+		}
+	}
+
+	visible, err := repo.FindForObserver(ctx, patient, due.Format("2006-01-02"), due.Add(24*time.Hour).Format("2006-01-02"))
+	if err != nil {
+		t.Fatalf("FindForObserver: %v", err)
+	}
+	if len(visible) != 0 {
+		t.Fatalf("dosis yang dibatalkan tidak boleh tampil di layar Observer, dapat %+v", visible)
 	}
 }

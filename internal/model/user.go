@@ -13,6 +13,7 @@ type User struct {
 	CreatedAt       time.Time  `gorm:"not null" json:"created_at"`
 	HorizonUntil    *time.Time `json:"-"`
 	LastSyncAt      *time.Time `json:"-"`
+	AlertsReadAt    *time.Time `json:"-"`
 	ManagePinHash   *string    `json:"-"`
 	ManagePinSetAt  *time.Time `json:"-"`
 	DeletedAt       *time.Time `json:"-"`

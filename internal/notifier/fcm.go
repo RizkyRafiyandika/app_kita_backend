@@ -37,20 +37,23 @@ func buildMessage(token string, msg Message) *messaging.Message {
 		Android: &messaging.AndroidConfig{Priority: "high"},
 	}
 	if !msg.DataOnly() {
-		// Setiap notifikasi tampil punya tujuan saat diketuk; belum diisi pengirim → Beranda.
-		if msg.Data[DataKeyRoute] == "" {
-			m.Data = withRoute(msg.Data, RouteHome)
+		// Seluruh push tampil dikirim sebagai data-only (title/body berada di data, tanpa blok
+		// Notification) supaya Android selalu memanggil AppKitaMessagingService.onMessageReceived
+		// baik di foreground maupun background untuk menampilkan floating overlay / RemoteViews custom.
+		out := make(map[string]string, len(msg.Data)+3)
+		for k, v := range msg.Data {
+			out[k] = v
 		}
-		m.Notification = &messaging.Notification{Title: msg.Title, Body: msg.Body}
-		// Saat app di latar, sistem yang menampilkan notifikasi, jadi channel dan tag harus ikut
-		// di payload. Tag yang sama menimpa notifikasi lama (notification.md §6).
-		an := &messaging.AndroidNotification{
-			ChannelID: msg.Data[DataKeyChannel],
-			Tag:       msg.Data[DataKeyOccurrenceID],
+		if out[DataKeyRoute] == "" {
+			out[DataKeyRoute] = RouteHome
 		}
-		if an.ChannelID != "" || an.Tag != "" {
-			m.Android.Notification = an
+		if msg.Title != "" {
+			out[DataKeyTitle] = msg.Title
 		}
+		if msg.Body != "" {
+			out[DataKeyBody] = msg.Body
+		}
+		m.Data = out
 	}
 	if msg.TTL > 0 {
 		ttl := msg.TTL

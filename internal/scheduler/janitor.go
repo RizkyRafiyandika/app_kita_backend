@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"app-kita/internal/cache"
 	"context"
 	"log/slog"
 	"time"
@@ -17,11 +18,24 @@ type JanitorJob struct {
 // proposal kedaluwarsa (§6.4) dan penghapusan permanen akun (§12.6). Satu job gagal tidak
 // menghentikan job lain.
 type Janitor struct {
-	jobs []JanitorJob
+	jobs    []JanitorJob
+	locker  cache.Locker
+	lockKey string
+	lockTTL time.Duration
 }
 
 func NewJanitor(jobs ...JanitorJob) *Janitor {
-	return &Janitor{jobs: jobs}
+	return &Janitor{jobs: jobs, locker: cache.NoopLocker{}}
+}
+
+// WithLocker memasang distributed lock agar job pembersihan berkala tidak jalan ganda di multi-instance.
+func (j *Janitor) WithLocker(l cache.Locker, key string, ttl time.Duration) *Janitor {
+	if l != nil {
+		j.locker = l
+		j.lockKey = key
+		j.lockTTL = ttl
+	}
+	return j
 }
 
 // Tick menjalankan semua job sekali dan mengembalikan error pertama (job berikutnya tetap jalan).
@@ -43,6 +57,21 @@ func (j *Janitor) Tick(ctx context.Context) error {
 	return first
 }
 
+// TickLocked menjalankan Tick hanya jika distributed lock berhasil diperoleh.
+func (j *Janitor) TickLocked(ctx context.Context) (bool, error) {
+	if j.locker != nil && j.lockKey != "" && j.lockTTL > 0 {
+		release, ok, err := j.locker.Acquire(ctx, j.lockKey, j.lockTTL)
+		if err != nil {
+			slog.Warn("janitor: gagal ambil distributed lock, lanjut fail-open", "key", j.lockKey, "err", err)
+		} else if !ok {
+			return false, nil
+		} else {
+			defer release(context.Background())
+		}
+	}
+	return true, j.Tick(ctx)
+}
+
 func (j *Janitor) Start(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -51,7 +80,7 @@ func (j *Janitor) Start(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_ = j.Tick(ctx)
+			_, _ = j.TickLocked(ctx)
 		}
 	}
 }

@@ -1,0 +1,121 @@
+name: Backend CI/CD
+
+on:
+  push:
+    branches: ["main", "master", "develop"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main", "master", "develop"]
+
+# Membatalkan run lama otomatis jika ada commit baru di branch/PR yang sama (hemat menit CI).
+concurrency:
+  group: backend-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ============================================================================
+  # Stage 1: Vet + Unit & Integration Tests (dengan Postgres 16 & Redis 7 asli)
+  # ============================================================================
+  test:
+    name: Go Vet & Test (Postgres + Redis)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password_kamu
+          POSTGRES_DB: database_app_kita_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d database_app_kita_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    env:
+      TEST_DB_HOST: localhost
+      TEST_DB_PORT: "5432"
+      TEST_DB_USER: postgres
+      TEST_DB_PASSWORD: password_kamu
+      TEST_DB_NAME: database_app_kita_test
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Go (ikuti versi go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Static check (go vet)
+        run: go vet ./...
+
+      - name: Run full test suite (unit + Postgres + Redis)
+        run: go test -race -count=1 ./...
+
+      - name: Verify API & Migrate binaries build
+        run: |
+          go build -o bin/api ./cmd/api
+          go build -o bin/migrate ./cmd/migrate
+
+  # ============================================================================
+  # Stage 2: Docker Multi-Stage Build (+ Publish ke GHCR pada push main / tag v*)
+  # ============================================================================
+  docker:
+    name: Docker Build & Publish
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login ke GitHub Container Registry (hanya saat publish)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ekstrak metadata & tag image
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-
+
+      - name: Build Docker image (push hanya di main / tag v*)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

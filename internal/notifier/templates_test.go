@@ -132,4 +132,38 @@ func TestFallback_MatchesMigrationSeed(t *testing.T) {
 			t.Errorf("%s ada di fallbackTemplates tapi tidak di seed migrasi", key)
 		}
 	}
+
+	// Cek metadata dialog dari migrasi 00029 juga cocok dengan fallbackTemplates.
+	metaSQL, err := os.ReadFile("../../migrations/00029_add_template_dialog_metadata.sql")
+	if err != nil {
+		t.Fatalf("baca migrasi 00029: %v", err)
+	}
+	upSQL := strings.Split(string(metaSQL), "-- +goose Down")[0]
+	upd := regexp.MustCompile(`UPDATE notification_templates\s+SET\s+dialog_mode\s*=\s*'([^']*)',\s+dialog_badge\s*=\s*'([^']*)',\s+dialog_tone\s*=\s*'([^']*)',\s+dialog_icon\s*=\s*'([^']*)',\s+dialog_action\s*=\s*(NULL|'[^']*')\s+WHERE key = '([a-z_.]+)'`)
+	dialogSeeded := map[string]bool{}
+	for _, m := range upd.FindAllStringSubmatch(upSQL, -1) {
+		key := m[6]
+		dialogSeeded[key] = true
+		fb, ok := fallbackTemplates[key]
+		if !ok {
+			t.Errorf("%s ada di 00029 tapi tidak di fallbackTemplates", key)
+			continue
+		}
+		wantAction := ""
+		if m[5] != "NULL" {
+			wantAction = strings.Trim(m[5], "'")
+		}
+		if deref(fb.DialogMode) != m[1] || deref(fb.DialogBadge) != m[2] ||
+			deref(fb.DialogTone) != m[3] || deref(fb.DialogIcon) != m[4] || deref(fb.DialogAction) != wantAction {
+			t.Errorf("%s dialog metadata beda antara 00029 dan fallback", key)
+		}
+	}
+	if len(dialogSeeded) == 0 {
+		t.Fatal("tidak ada metadata dialog yang terbaca dari 00029")
+	}
+	for key, fb := range fallbackTemplates {
+		if deref(fb.DialogMode) != "" && !dialogSeeded[key] {
+			t.Errorf("%s punya DialogMode di fallback tapi tidak di 00029", key)
+		}
+	}
 }

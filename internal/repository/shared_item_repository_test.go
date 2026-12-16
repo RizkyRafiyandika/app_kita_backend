@@ -92,3 +92,33 @@ func TestSharedItemRepository_PriorityOnlyOverwrittenWhenSent(t *testing.T) {
 		t.Fatalf("tanpa priority di request, nilai lama dipertahankan; dapat %s", got)
 	}
 }
+
+func TestSharedItemRepository_UpsertPersistsIsActiveFalse(t *testing.T) {
+	db := setupTestDB(t)
+	tx := withTx(t, db)
+	ctx := context.Background()
+
+	userID := uuid.NewString()
+	if err := tx.Exec(`INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, 'x', now())`,
+		userID, userID+"@test.local").Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	repo := repository.NewSharedItemRepository(tx)
+	itemID := uuid.NewString()
+
+	if _, err := repo.Upsert(ctx, &model.SharedItem{ID: itemID, PatientID: userID, IsActive: true}); err != nil {
+		t.Fatalf("upsert aktif: %v", err)
+	}
+	if _, err := repo.Upsert(ctx, &model.SharedItem{ID: itemID, PatientID: userID, IsActive: false}); err != nil {
+		t.Fatalf("upsert nonaktif: %v", err)
+	}
+
+	got, err := repo.FindByID(ctx, itemID)
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	if got.IsActive {
+		t.Fatalf("item yang dihapus harus is_active=false, dapat true")
+	}
+}

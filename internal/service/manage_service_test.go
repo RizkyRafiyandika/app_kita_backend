@@ -44,6 +44,9 @@ func (f *fakeManageRepo) GetManagePinHashForUpdate(ctx context.Context, patientI
 	h, ok := f.pinHash[patientID]
 	return h, ok, nil
 }
+func (f *fakeManageRepo) GetDisplayName(ctx context.Context, userID string) (string, error) {
+	return "Budi", nil
+}
 func (f *fakeManageRepo) CountRecentFailedAttempts(ctx context.Context, patientID, actorID string, since time.Time) (int64, error) {
 	return int64(f.failCount[patientID+"|"+actorID]), nil
 }
@@ -161,6 +164,10 @@ func TestManage_CreateProposal_HappyPath(t *testing.T) {
 	}
 	if mr.outbox[0].DedupeKey != "proposal:"+p.ID {
 		t.Fatalf("dedupe_key = %s", mr.outbox[0].DedupeKey)
+	}
+	d := mr.outbox[0].Payload.Data
+	if d["dialog"] != "1" || d["dialog_mode"] != "proposal_decision" || d["item_id"] != p.ItemID || d["field"] != p.Field || d["proposed_value"] == "" || d["observer_name"] != "Budi" {
+		t.Fatalf("data dialog proposal tidak lengkap: %+v", d)
 	}
 }
 
@@ -357,6 +364,9 @@ func TestManage_Resolve_AuditsAndNotifiesProposer(t *testing.T) {
 	last := mr.outbox[len(mr.outbox)-1]
 	if last.TargetUserID != mgObserver || last.Payload.Data["status"] != model.ProposalRejected {
 		t.Fatalf("pengusul harus dikabari hasilnya: %+v", last)
+	}
+	if last.Payload.Data["dialog"] != "1" || last.Payload.Data["dialog_mode"] != "info" || last.Payload.Data["dialog_badge"] != "Ditolak" {
+		t.Fatalf("metadata dialog hasil proposal salah: %+v", last.Payload.Data)
 	}
 }
 

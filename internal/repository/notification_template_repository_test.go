@@ -35,7 +35,10 @@ func TestNotificationTemplates_SeedMatchesFallback(t *testing.T) {
 			t.Errorf("%s ada di fallback tapi tidak di DB", key)
 			continue
 		}
-		if got.Channel != fb.Channel || got.Audience != fb.Audience || got.Title != fb.Title || got.Body != fb.Body {
+		if got.Channel != fb.Channel || got.Audience != fb.Audience || got.Title != fb.Title || got.Body != fb.Body ||
+			strVal(got.DialogMode) != strVal(fb.DialogMode) || strVal(got.DialogBadge) != strVal(fb.DialogBadge) ||
+			strVal(got.DialogTone) != strVal(fb.DialogTone) || strVal(got.DialogIcon) != strVal(fb.DialogIcon) ||
+			strVal(got.DialogAction) != strVal(fb.DialogAction) {
 			t.Errorf("%s beda:\n db       %+v\n fallback %+v", key, got, fb)
 		}
 	}
@@ -44,4 +47,11 @@ func TestNotificationTemplates_SeedMatchesFallback(t *testing.T) {
 	if err != nil || one.Channel != model.TemplateChannelLocal {
 		t.Fatalf("FindByKey reminder.public: %+v %v", one, err)
 	}
+}
+
+func strVal(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

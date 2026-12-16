@@ -2,6 +2,7 @@ package service
 
 import (
 	"app-kita/internal/authn"
+	"app-kita/internal/cache"
 	"app-kita/internal/model"
 	"app-kita/internal/repository"
 	"context"
@@ -369,10 +370,12 @@ func (s *authService) Refresh(ctx context.Context, rawDeviceID string, req *mode
 			// tidak bisa tahu mana yang asli. Matikan sesinya; pemilik asli cukup login ulang.
 			denied = ErrTokenReused
 			slog.WarnContext(ctx, "auth: refresh token dipakai ulang, sesi dicabut", "session_id", session.ID)
+			cache.InvalidateSessionUser(ctx, session.UserID)
 			return tx.RevokeSession(ctx, session.ID, model.RevokeRefreshReuse, now)
 		case session.DeviceID != deviceID:
 			denied = authn.ErrTokenInvalid
 			slog.WarnContext(ctx, "auth: refresh datang dari device lain, sesi dicabut", "session_id", session.ID, "device_id", deviceID)
+			cache.InvalidateSessionUser(ctx, session.UserID)
 			return tx.RevokeSession(ctx, session.ID, model.RevokeDeviceMismatch, now)
 		case !now.Before(rt.ExpiresAt):
 			denied = authn.ErrTokenInvalid
@@ -461,22 +464,30 @@ func revokedError(reason *string) error {
 
 func (s *authService) Logout(ctx context.Context, p authn.Principal) error {
 	now := s.cfg.Now()
-	return s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
+	err := s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
 		if err := tx.RevokeSession(ctx, p.SessionID, model.RevokeLogout, now); err != nil {
 			return err
 		}
 		return tx.DetachDevice(ctx, p.DeviceID)
 	})
+	if err == nil {
+		cache.InvalidateSessionUser(ctx, p.UserID)
+	}
+	return err
 }
 
 func (s *authService) LogoutAll(ctx context.Context, p authn.Principal) error {
 	now := s.cfg.Now()
-	return s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
+	err := s.repo.Transaction(ctx, func(tx repository.AuthRepository) error {
 		if err := tx.RevokeUserSessions(ctx, p.UserID, model.RevokeLogoutAll, now); err != nil {
 			return err
 		}
 		return tx.DetachUserDevices(ctx, p.UserID)
 	})
+	if err == nil {
+		cache.InvalidateSessionUser(ctx, p.UserID)
+	}
+	return err
 }
 
 func (s *authService) Me(ctx context.Context, p authn.Principal) (*model.MeResponse, error) {
@@ -551,6 +562,7 @@ func (s *authService) ChangePassword(ctx context.Context, p authn.Principal, req
 		if err := tx.RevokeOtherUserSessions(ctx, p.UserID, p.SessionID, model.RevokePasswordChanged, now); err != nil {
 			return err
 		}
+		cache.InvalidateSessionUser(ctx, p.UserID)
 		// HP yang sesinya dicabut tidak boleh lagi menerima push.
 		for _, id := range deviceIDs {
 			if id == p.DeviceID {

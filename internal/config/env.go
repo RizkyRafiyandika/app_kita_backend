@@ -47,3 +47,9 @@ func findInModule(path string) (string, error) {
 func DebugEndpointsEnabled() bool {
 	return os.Getenv("ENABLE_DEBUG_ENDPOINTS") == "true"
 }
+
+// ProxyHeader menentukan header IP klien yang dipercaya saat request masuk lewat reverse proxy
+// lokal/tunnel (loopback: ngrok, cloudflared, nginx). Default X-Forwarded-For.
+func ProxyHeader() string {
+	return getEnv("PROXY_HEADER", "X-Forwarded-For")
+}

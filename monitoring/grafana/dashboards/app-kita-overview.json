@@ -1,0 +1,283 @@
+{
+  "id": null,
+  "uid": "appkita-backend-live",
+  "title": "App Kita — Backend Live Monitoring",
+  "tags": ["app-kita", "go", "redis", "postgres", "loki"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "request_id",
+        "label": "Filter request_id",
+        "type": "textbox",
+        "query": "",
+        "current": { "selected": false, "text": "", "value": "" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Server Uptime",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "green", "value": null }]
+          }
+        }
+      },
+      "targets": [{ "expr": "max(appkita_uptime_seconds)", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Redis Cache Hit Rate",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 1,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "orange", "value": null },
+              { "color": "yellow", "value": 40 },
+              { "color": "green", "value": 70 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "100 * sum(appkita_cache_hits_total) / clamp_min(sum(appkita_cache_hits_total) + sum(appkita_cache_misses_total), 1)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Total HTTP Requests",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "blue", "value": null }]
+          }
+        }
+      },
+      "targets": [{ "expr": "max(appkita_http_requests_total)", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "HTTP 5xx Server Errors",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [{ "expr": "max(appkita_http_errors_5xx_total)", "refId": "A" }]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Traffic per Endpoint (Route & Status)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "expr": "sum by (method, route, status_class) (appkita_http_route_requests_total{route!=\"/api/v1/admin/prometheus\"})",
+          "legendFormat": "{{method}} {{route}} ({{status_class}})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Errors per Endpoint (4xx & 5xx)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "expr": "sum by (method, route, status_class) (appkita_http_route_requests_total{status_class=~\"4xx|5xx\"})",
+          "legendFormat": "{{method}} {{route}} ({{status_class}})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "HTTP Traffic (Requests / Sec & In-Flight)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" } },
+      "targets": [
+        {
+          "expr": "sum(rate(appkita_http_requests_total[1m]))",
+          "legendFormat": "Requests / sec",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(appkita_http_in_flight_requests)",
+          "legendFormat": "In-Flight",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Redis Cache (Hits, Misses, Invalidations)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "expr": "sum(appkita_cache_hits_total)",
+          "legendFormat": "Hits (total)",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(appkita_cache_misses_total)",
+          "legendFormat": "Misses (total)",
+          "refId": "B"
+        },
+        {
+          "expr": "sum(appkita_cache_invalidations_total)",
+          "legendFormat": "O(1) Invalidations",
+          "refId": "C"
+        },
+        {
+          "expr": "sum(appkita_cache_errors_total)",
+          "legendFormat": "Errors (fail-open)",
+          "refId": "D"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "PostgreSQL Connection Pool",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 19 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "expr": "max(appkita_db_pool_open)",
+          "legendFormat": "Open",
+          "refId": "A"
+        },
+        {
+          "expr": "max(appkita_db_pool_in_use)",
+          "legendFormat": "In Use",
+          "refId": "B"
+        },
+        {
+          "expr": "max(appkita_db_pool_idle)",
+          "legendFormat": "Idle",
+          "refId": "C"
+        },
+        {
+          "expr": "max(appkita_db_pool_max_open)",
+          "legendFormat": "Max Pool Limit",
+          "refId": "D"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Go Runtime (Goroutines & Heap Memory MB)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 19 },
+      "datasource": { "type": "prometheus", "uid": "appkita-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "expr": "max(appkita_go_goroutines)",
+          "legendFormat": "Goroutines",
+          "refId": "A"
+        },
+        {
+          "expr": "max(appkita_go_mem_alloc_bytes) / 1048576",
+          "legendFormat": "Heap Alloc (MB)",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "logs",
+      "title": "Live Error & Warning Logs (status >= 400 / WARN / ERROR)",
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 26 },
+      "datasource": { "type": "loki", "uid": "appkita-loki" },
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{service=\"appkita-api\"} |= \"$request_id\" | json | level=~\"WARN|ERROR\" or status >= 400",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "logs",
+      "title": "Live Endpoint Logs (Filter by request_id di kotak atas)",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 35 },
+      "datasource": { "type": "loki", "uid": "appkita-loki" },
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{service=\"appkita-api\"} != \"/api/v1/admin/prometheus\" |= \"$request_id\"",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

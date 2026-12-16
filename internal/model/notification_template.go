@@ -3,14 +3,19 @@ package model
 import "time"
 
 type NotificationTemplate struct {
-	Key         string    `gorm:"primaryKey" json:"key"`
-	Locale      string    `gorm:"primaryKey" json:"locale"`
-	Channel     string    `gorm:"not null" json:"channel"`
-	Audience    string    `gorm:"not null" json:"audience"`
-	Title       string    `gorm:"not null" json:"title"`
-	Body        string    `gorm:"not null" json:"body"`
-	Description *string   `json:"description,omitempty"`
-	UpdatedAt   time.Time `gorm:"not null" json:"updated_at"`
+	Key          string    `gorm:"primaryKey" json:"key"`
+	Locale       string    `gorm:"primaryKey" json:"locale"`
+	Channel      string    `gorm:"not null" json:"channel"`
+	Audience     string    `gorm:"not null" json:"audience"`
+	Title        string    `gorm:"not null" json:"title"`
+	Body         string    `gorm:"not null" json:"body"`
+	Description  *string   `json:"description,omitempty"`
+	DialogMode   *string   `json:"dialog_mode,omitempty"`
+	DialogBadge  *string   `json:"dialog_badge,omitempty"`
+	DialogTone   *string   `json:"dialog_tone,omitempty"`
+	DialogIcon   *string   `json:"dialog_icon,omitempty"`
+	DialogAction *string   `json:"dialog_action,omitempty"`
+	UpdatedAt    time.Time `gorm:"not null" json:"updated_at"`
 }
 
 func (NotificationTemplate) TableName() string { return "notification_templates" }

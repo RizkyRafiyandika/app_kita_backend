@@ -2,6 +2,7 @@ package service
 
 import (
 	"app-kita/internal/authn"
+	"app-kita/internal/cache"
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
@@ -523,6 +524,7 @@ func (s *deviceTransferService) complete(ctx context.Context, tx repository.Auth
 		}
 	}
 	slog.InfoContext(ctx, "transfer: akun dipindahkan", "transfer_id", t.ID, "user_id", t.UserID, "moved", len(moved))
+	cache.InvalidateSessionUser(ctx, t.UserID)
 	return nil
 }
 
