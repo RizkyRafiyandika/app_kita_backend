@@ -28,15 +28,19 @@ func NewControlVisitRepository(db *gorm.DB) ControlVisitRepository {
 }
 
 func (r *controlVisitRepository) Upsert(ctx context.Context, v *model.ControlVisit) (bool, error) {
+	cols := []string{
+		"public_label", "status", "target_date",
+		"ticket_open_at", "ticket_open_label",
+		"scheduled_at", "scheduled_local_date", "scheduled_local_label",
+		"referral_expires_date", "notify_observer", "need_help_booking",
+		"client_rev", "deleted_at", "updated_at",
+	}
+	if v.KeyVersion != nil {
+		cols = append(cols, "key_version", "encrypted_payload", "encrypted_notes_payload")
+	}
 	tx := r.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"public_label", "status", "target_date",
-			"ticket_open_at", "ticket_open_label",
-			"scheduled_at", "scheduled_local_date", "scheduled_local_label",
-			"referral_expires_date", "notify_observer", "need_help_booking",
-			"client_rev", "deleted_at", "updated_at",
-		}),
+		Columns:   []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns(cols),
 		// Tolak ID milik patient lain dan tolak revisi lama (idempoten, client_rev >= lama ditolak jika <).
 		Where: clause.Where{Exprs: []clause.Expression{
 			gorm.Expr("control_visits.patient_id = EXCLUDED.patient_id"),

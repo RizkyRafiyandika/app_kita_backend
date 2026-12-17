@@ -53,9 +53,10 @@ func (c *cachedObservedService) History(ctx context.Context, observerID, patient
 
 func (c *cachedObservedService) Overview(ctx context.Context, userID string) (*FamilyOverview, error) {
 	ver := c.store.Version(ctx, cache.FamilyUserVersionKey(userID))
-	key := "fam:ov:" + userID + ":v" + ver
+	devID := CallerDeviceID(ctx)
+	key := "fam:ov:" + userID + ":d" + devID + ":v" + ver
 	return cache.FetchJSON(ctx, c.flight, key, familyOverviewCacheTTL, "family overview", func(sfCtx context.Context) (*FamilyOverview, error) {
-		return c.base.Overview(sfCtx, userID)
+		return c.base.Overview(WithCallerDeviceID(sfCtx, devID), userID)
 	})
 }
 

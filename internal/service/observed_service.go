@@ -57,28 +57,34 @@ type ObservedContact struct {
 // ObservedControlVisit adalah tampilan aman privasi (P4) jadwal kontrol dokter untuk Observer.
 // VIEW_BASIC tidak menerima PublicLabel; VIEW_FULL ke atas menerimanya.
 type ObservedControlVisit struct {
-	ID                  string     `json:"id"`
-	PublicLabel         *string    `json:"public_label,omitempty"`
-	Status              string     `json:"status"`
-	TargetDate          *string    `json:"target_date,omitempty"`
-	TicketOpenAt        *time.Time `json:"ticket_open_at,omitempty"`
-	TicketOpenLabel     *string    `json:"ticket_open_label,omitempty"`
-	ScheduledAt         *time.Time `json:"scheduled_at,omitempty"`
-	ScheduledLocalDate  *string    `json:"scheduled_local_date,omitempty"`
-	ScheduledLocalLabel *string    `json:"scheduled_local_label,omitempty"`
-	ReferralExpiresDate *string    `json:"referral_expires_date,omitempty"`
-	NeedHelpBooking     bool       `json:"need_help_booking"`
+	ID                    string     `json:"id"`
+	PublicLabel           *string    `json:"public_label,omitempty"`
+	Status                string     `json:"status"`
+	TargetDate            *string    `json:"target_date,omitempty"`
+	TicketOpenAt          *time.Time `json:"ticket_open_at,omitempty"`
+	TicketOpenLabel       *string    `json:"ticket_open_label,omitempty"`
+	ScheduledAt           *time.Time `json:"scheduled_at,omitempty"`
+	ScheduledLocalDate    *string    `json:"scheduled_local_date,omitempty"`
+	ScheduledLocalLabel   *string    `json:"scheduled_local_label,omitempty"`
+	ReferralExpiresDate   *string    `json:"referral_expires_date,omitempty"`
+	NeedHelpBooking       bool       `json:"need_help_booking"`
+	KeyVersion            *int       `json:"key_version,omitempty"`
+	EncryptedPayload      []byte     `json:"encrypted_payload,omitempty"`
+	EncryptedNotesPayload []byte     `json:"encrypted_notes_payload,omitempty"`
 }
 
 // ObservedToday adalah balasan GET /observed/:patient_id/today.
 type ObservedToday struct {
-	PatientID       string                 `json:"patient_id"`
-	PermissionLevel string                 `json:"permission_level"`
-	Date            string                 `json:"date"`
-	DateSource      string                 `json:"date_source"`
-	Items           []ObservedItem         `json:"items"`
-	ControlVisits   []ObservedControlVisit `json:"control_visits,omitempty"`
-	Contact         ObservedContact        `json:"contact"`
+	LinkID          string                               `json:"link_id,omitempty"`
+	PatientID       string                               `json:"patient_id"`
+	PermissionLevel string                               `json:"permission_level"`
+	Date            string                               `json:"date"`
+	DateSource      string                               `json:"date_source"`
+	Crypto          *model.ObservedCryptoBundle          `json:"crypto,omitempty"`
+	ItemSecrets     map[string]model.EncryptedItemSecret `json:"item_secrets,omitempty"`
+	Items           []ObservedItem                       `json:"items"`
+	ControlVisits   []ObservedControlVisit               `json:"control_visits,omitempty"`
+	Contact         ObservedContact                      `json:"contact"`
 }
 
 type StatusCounts struct {
@@ -192,6 +198,7 @@ type observedService struct {
 	devices  repository.DeviceRepository
 	manage   repository.ManageRepository
 	controls repository.ControlVisitRepository
+	e2ee     repository.FamilyE2EERepository
 	now      func() time.Time
 }
 
@@ -214,8 +221,15 @@ func NewObservedServiceWithManage(links repository.FamilyLinkRepository, occ rep
 func NewObservedServiceFull(links repository.FamilyLinkRepository, occ repository.OccurrenceRepository,
 	users repository.UserRepository, devices repository.DeviceRepository,
 	manage repository.ManageRepository, controls repository.ControlVisitRepository) ObservedService {
+	return NewObservedServiceWithE2EE(links, occ, users, devices, manage, controls, nil)
+}
+
+func NewObservedServiceWithE2EE(links repository.FamilyLinkRepository, occ repository.OccurrenceRepository,
+	users repository.UserRepository, devices repository.DeviceRepository,
+	manage repository.ManageRepository, controls repository.ControlVisitRepository,
+	e2ee repository.FamilyE2EERepository) ObservedService {
 	return &observedService{
-		links: links, occ: occ, users: users, devices: devices, manage: manage, controls: controls,
+		links: links, occ: occ, users: users, devices: devices, manage: manage, controls: controls, e2ee: e2ee,
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -259,34 +273,79 @@ func (s *observedService) Today(ctx context.Context, observerID, patientID, date
 		items = append(items, toItem(r, full))
 	}
 
+	toObservedControl := func(cv model.ControlVisit) ObservedControlVisit {
+		out := ObservedControlVisit{
+			ID:                  cv.ID,
+			Status:              cv.Status,
+			TargetDate:          cv.TargetDate,
+			TicketOpenAt:        cv.TicketOpenAt,
+			TicketOpenLabel:     cv.TicketOpenLabel,
+			ScheduledAt:         cv.ScheduledAt,
+			ScheduledLocalDate:  cv.ScheduledLocalDate,
+			ScheduledLocalLabel: cv.ScheduledLocalLabel,
+			ReferralExpiresDate: cv.ReferralExpiresDate,
+			NeedHelpBooking:     cv.NeedHelpBooking,
+		}
+		if full {
+			out.PublicLabel = cv.PublicLabel
+			out.KeyVersion = cv.KeyVersion
+			out.EncryptedPayload = cv.EncryptedPayload
+			out.EncryptedNotesPayload = cv.EncryptedNotesPayload
+		}
+		return out
+	}
+
 	var controls []ObservedControlVisit
 	if s.controls != nil {
 		if crows, err := s.controls.ListActiveForObserver(ctx, patientID); err == nil && len(crows) > 0 {
 			controls = make([]ObservedControlVisit, 0, len(crows))
 			for _, cv := range crows {
-				out := ObservedControlVisit{
-					ID:                  cv.ID,
-					Status:              cv.Status,
-					TargetDate:          cv.TargetDate,
-					TicketOpenAt:        cv.TicketOpenAt,
-					TicketOpenLabel:     cv.TicketOpenLabel,
-					ScheduledAt:         cv.ScheduledAt,
-					ScheduledLocalDate:  cv.ScheduledLocalDate,
-					ScheduledLocalLabel: cv.ScheduledLocalLabel,
-					ReferralExpiresDate: cv.ReferralExpiresDate,
-					NeedHelpBooking:     cv.NeedHelpBooking,
+				controls = append(controls, toObservedControl(cv))
+			}
+		}
+	}
+
+	var cryptoBundle *model.ObservedCryptoBundle
+	var itemSecrets map[string]model.EncryptedItemSecret
+	var outLinkID string
+	if full {
+		outLinkID = link.ID
+		if s.e2ee != nil {
+			if b, err := s.e2ee.GetObservedCrypto(ctx, link.ID, patientID, CallerDeviceID(ctx)); err == nil {
+				cryptoBundle = b
+			} else {
+				slog.Warn("observed Today gagal baca crypto bundle", "link_id", link.ID, "err", err)
+			}
+			if len(items) > 0 {
+				seen := map[string]struct{}{}
+				ids := make([]string, 0, len(items))
+				for _, it := range items {
+					if it.ItemID != "" {
+						if _, ok := seen[it.ItemID]; !ok {
+							seen[it.ItemID] = struct{}{}
+							ids = append(ids, it.ItemID)
+						}
+					}
 				}
-				if full {
-					out.PublicLabel = cv.PublicLabel
+				if sec, err := s.e2ee.ListItemSecrets(ctx, patientID, ids); err == nil {
+					itemSecrets = sec
+				} else {
+					slog.Warn("observed Today gagal baca item secrets", "patient_id", patientID, "err", err)
 				}
-				controls = append(controls, out)
+			}
+			// Sertakan riwayat kontrol selesai yang secara eksplisit dibagikan catatannya (30 hari terakhir).
+			if completed, err := s.e2ee.ListRecentSharedCompletedControls(ctx, patientID, now.AddDate(0, 0, -30), 5); err == nil && len(completed) > 0 {
+				for _, cv := range completed {
+					controls = append(controls, toObservedControl(cv))
+				}
 			}
 		}
 	}
 
 	return &ObservedToday{
-		PatientID: patientID, PermissionLevel: link.PermissionLevel,
-		Date: day, DateSource: source, Items: items, ControlVisits: controls, Contact: contact,
+		LinkID: outLinkID, PatientID: patientID, PermissionLevel: link.PermissionLevel,
+		Date: day, DateSource: source, Crypto: cryptoBundle, ItemSecrets: itemSecrets,
+		Items: items, ControlVisits: controls, Contact: contact,
 	}, nil
 }
 

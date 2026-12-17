@@ -145,6 +145,9 @@ func SetupRoutesWithOptions(app *fiber.App, db *gorm.DB, notif notifier.Notifier
 
 	linkRepo := repository.NewFamilyLinkRepository(db)
 	userRepo := repository.NewUserRepository(db)
+	e2eeRepo := repository.NewFamilyE2EERepository(db)
+	e2eeHandler := handler.NewFamilyE2EEHandler(service.NewFamilyE2EEService(e2eeRepo, linkRepo))
+	devices.Post("/keys", e2eeHandler.RegisterDeviceKeys)
 
 	// Sync push-only dari HP Patient (§12.4, §14.9).
 	syncHandler := handler.NewSyncHandler(service.NewSyncServiceWithLinks(repository.NewSyncRepository(db), linkRepo))
@@ -152,15 +155,16 @@ func SetupRoutesWithOptions(app *fiber.App, db *gorm.DB, notif notifier.Notifier
 
 	// Linking keluarga (§12.2, §12.6) + endpoint Observer read-only.
 	manageRepo := repository.NewManageRepository(db)
-	linkSvc := service.NewFamilyLinkService(linkRepo, userRepo)
+	linkSvc := service.NewFamilyLinkServiceWithE2EE(linkRepo, userRepo, e2eeRepo)
 	observedSvc := service.NewCachedObservedService(
-		service.NewObservedServiceFull(
+		service.NewObservedServiceWithE2EE(
 			linkRepo,
 			repository.NewOccurrenceRepository(db),
 			userRepo,
 			deviceRepo,
 			manageRepo,
 			repository.NewControlVisitRepository(db),
+			e2eeRepo,
 		),
 		cacheStore,
 	)
@@ -181,6 +185,8 @@ func SetupRoutesWithOptions(app *fiber.App, db *gorm.DB, notif notifier.Notifier
 	links.Post("/reject", linkHandler.Reject)          // Patient: claimed -> revoked
 	links.Post("/revoke", linkHandler.Revoke)          // Patient: active -> revoked (seketika)
 	links.Get("/observers", linkHandler.ListObservers) // "Siapa yang memantau saya"
+	links.Get("/key-targets", e2eeHandler.ListKeyTargets)
+	links.Post("/:id/keys", e2eeHandler.UploadLinkKey)
 	links.Post("/level", linkHandler.SetLevel)         // Patient: ubah level izin relasi aktif
 	links.Post("/upgrade", manageHandler.UpgradeLink)  // = level MANAGE_LIMITED
 

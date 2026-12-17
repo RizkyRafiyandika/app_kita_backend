@@ -31,6 +31,10 @@ func (r *sharedItemRepository) Upsert(ctx context.Context, data *model.SharedIte
 	if data.Priority != nil {
 		columns = append(columns, "priority")
 	}
+	// Ciphertext E2EE hanya ditimpa bila klien mengirim key_version (klien lama tidak menghapusnya).
+	if data.KeyVersion != nil {
+		columns = append(columns, "key_version", "encrypted_payload")
+	}
 	tx := r.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns(columns),

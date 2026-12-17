@@ -105,7 +105,8 @@ func (h *FamilyLinkHandler) ListObserved(c fiber.Ctx) error {
 // ObservedToday: GET /observed/:patient_id/today?date=YYYY-MM-DD (date opsional).
 func (h *FamilyLinkHandler) ObservedToday(c fiber.Ctx) error {
 	p := middleware.CurrentUser(c)
-	data, err := h.observed.Today(c.Context(), p.UserID, c.Params("patient_id"), c.Query("date"))
+	ctx := service.WithCallerDeviceID(c.Context(), p.DeviceID)
+	data, err := h.observed.Today(ctx, p.UserID, c.Params("patient_id"), c.Query("date"))
 	if err != nil {
 		return linkError(c, err)
 	}
@@ -127,7 +128,8 @@ func (h *FamilyLinkHandler) ObservedHistory(c fiber.Ctx) error {
 // dalam 1 request untuk Beranda & tab Keluarga.
 func (h *FamilyLinkHandler) FamilyOverview(c fiber.Ctx) error {
 	p := middleware.CurrentUser(c)
-	data, err := h.observed.Overview(c.Context(), p.UserID)
+	ctx := service.WithCallerDeviceID(c.Context(), p.DeviceID)
+	data, err := h.observed.Overview(ctx, p.UserID)
 	if err != nil {
 		return linkError(c, err)
 	}

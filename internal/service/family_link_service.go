@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -55,11 +56,18 @@ type FamilyLinkService interface {
 type familyLinkService struct {
 	repo  repository.FamilyLinkRepository
 	users repository.UserRepository
+	e2ee  repository.FamilyE2EERepository
 	now   func() time.Time
 }
 
 func NewFamilyLinkService(repo repository.FamilyLinkRepository, users repository.UserRepository) FamilyLinkService {
-	return &familyLinkService{repo: repo, users: users, now: func() time.Time { return time.Now().UTC() }}
+	return NewFamilyLinkServiceWithE2EE(repo, users, nil)
+}
+
+func NewFamilyLinkServiceWithE2EE(
+	repo repository.FamilyLinkRepository, users repository.UserRepository, e2ee repository.FamilyE2EERepository,
+) FamilyLinkService {
+	return &familyLinkService{repo: repo, users: users, e2ee: e2ee, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // Invite dibuat Patient: hasilkan kode 8 karakter, simpan HASH-nya, berlaku 15 menit.
@@ -288,6 +296,11 @@ func (s *familyLinkService) transitionToRevoked(
 		return tx.InsertAudit(ctx, auditRow(link.ID, &patientID, action, &link.PermissionLevel, nil, now))
 	})
 	if err == nil {
+		if s.e2ee != nil {
+			if derr := s.e2ee.DeleteKeysByLink(ctx, linkID); derr != nil {
+				slog.Warn("revoke gagal hapus family_link_keys", "link_id", linkID, "err", derr)
+			}
+		}
 		cache.InvalidateFamilyPatient(ctx, patientID, observerID)
 	}
 	return err
@@ -348,6 +361,11 @@ func (s *familyLinkService) SetLevel(ctx context.Context, patientID, linkID, lev
 		return enqueueObserverSilentRefresh(ctx, tx, link.ObserverID, patientID, link.ID, "level_"+level)
 	})
 	if err == nil && changed {
+		if level == model.LevelViewBasic && s.e2ee != nil {
+			if derr := s.e2ee.DeleteKeysByLink(ctx, linkID); derr != nil {
+				slog.Warn("downgrade VIEW_BASIC gagal hapus family_link_keys", "link_id", linkID, "err", derr)
+			}
+		}
 		cache.InvalidateFamilyPatient(ctx, patientID, observerID)
 		notifier.WakeOutbox()
 	}

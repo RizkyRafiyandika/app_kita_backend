@@ -173,6 +173,9 @@ func validateSync(req model.SyncRequest, now time.Time) error {
 		if it.Priority != nil && !oneOf(*it.Priority, model.PriorityNormal, model.PriorityImportant, model.PriorityUrgent) {
 			return bad("priority harus NORMAL, IMPORTANT, atau URGENT")
 		}
+		if err := validateCipherField(it.KeyVersion, it.EncryptedPayload, model.MaxItemCipherBytes, "encrypted_payload"); err != nil {
+			return bad(err.Error())
+		}
 	}
 
 	for i, o := range req.Occurrences {
@@ -225,6 +228,25 @@ func validateSync(req model.SyncRequest, now time.Time) error {
 		case c.ClientRev < 1:
 			return bad("client_rev minimal 1")
 		}
+		if err := validateCipherField(c.KeyVersion, c.EncryptedPayload, model.MaxControlCipherBytes, "encrypted_payload"); err != nil {
+			return bad(err.Error())
+		}
+		if err := validateCipherField(c.KeyVersion, c.EncryptedNotesPayload, model.MaxControlCipherBytes, "encrypted_notes_payload"); err != nil {
+			return bad(err.Error())
+		}
+	}
+	return nil
+}
+
+func validateCipherField(keyVersion *int, payload []byte, maxBytes int, field string) error {
+	if len(payload) > 0 && keyVersion == nil {
+		return fmt.Errorf("%s memerlukan key_version", field)
+	}
+	if keyVersion != nil && (*keyVersion < 1 || *keyVersion > 1_000_000) {
+		return errors.New("key_version harus >= 1")
+	}
+	if len(payload) > maxBytes {
+		return fmt.Errorf("%s maksimal %d byte", field, maxBytes)
 	}
 	return nil
 }

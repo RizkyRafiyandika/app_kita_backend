@@ -11,9 +11,14 @@ type Device struct {
 	NotifEnabled      *bool       `json:"notif_enabled"`
 	ExactAlarmAllowed *bool       `json:"exact_alarm_allowed"`
 	Capabilities      StringArray `gorm:"type:text[];not null;default:'{}'" json:"capabilities"`
-	IsActive          bool        `gorm:"not null" json:"is_active"`
-	LastSeenAt        time.Time   `gorm:"not null" json:"last_seen_at"`
-	DeviceName        *string     `gorm:"type:varchar(64)" json:"device_name"`
+	IsActive           bool        `gorm:"not null" json:"is_active"`
+	LastSeenAt         time.Time   `gorm:"not null" json:"last_seen_at"`
+	DeviceName         *string     `gorm:"type:varchar(64)" json:"device_name"`
+	KeyAlgo            *string     `json:"-"`
+	Ed25519PublicKey   []byte      `json:"-"`
+	X25519PublicKey    []byte      `json:"-"`
+	X25519PublicKeySig []byte      `json:"-"`
+	KeysUpdatedAt      *time.Time  `json:"-"`
 }
 
 const MaxDeviceNameRunes = 64

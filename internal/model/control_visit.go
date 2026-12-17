@@ -27,8 +27,11 @@ type ControlVisit struct {
 	ReferralExpiresDate *string    `gorm:"type:varchar(10)" json:"referral_expires_date,omitempty"`
 	NotifyObserver      bool       `gorm:"not null;default:true" json:"notify_observer"`
 	NeedHelpBooking     bool       `gorm:"not null;default:false" json:"need_help_booking"`
-	ClientRev           int64      `gorm:"not null;default:1" json:"client_rev"`
-	DeletedAt           *time.Time `json:"deleted_at,omitempty"`
+	ClientRev             int64      `gorm:"not null;default:1" json:"client_rev"`
+	KeyVersion            *int       `json:"key_version,omitempty"`
+	EncryptedPayload      []byte     `json:"encrypted_payload,omitempty"`
+	EncryptedNotesPayload []byte     `json:"encrypted_notes_payload,omitempty"`
+	DeletedAt             *time.Time `json:"deleted_at,omitempty"`
 	UpdatedAt           time.Time  `gorm:"not null;default:now()" json:"-"`
 	CreatedAt           time.Time  `gorm:"not null;default:now()" json:"-"`
 }
