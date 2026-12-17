@@ -126,3 +126,64 @@ func TestCachedObservedService_CacheAsideAndInvalidation(t *testing.T) {
 		t.Fatalf("overview obs-1 harus ikut terinvalidasi sesudah patient sync, calls=%d", base.overviewCalls)
 	}
 }
+
+type slowStubObserved struct {
+	stubObserved
+	mu    sync.Mutex
+	calls int
+	delay time.Duration
+}
+
+func (s *slowStubObserved) Overview(_ context.Context, _ string) (*service.FamilyOverview, error) {
+	time.Sleep(s.delay)
+	s.mu.Lock()
+	s.calls++
+	n := s.calls
+	s.mu.Unlock()
+	return &service.FamilyOverview{
+		Summary: service.FamilyOverviewSummary{WatchingCount: n},
+	}, nil
+}
+
+func TestCachedObservedService_SingleflightCoalescesConcurrentMisses(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	cache.RegisterHooks(store, nil)
+	t.Cleanup(func() { cache.RegisterHooks(nil, nil) })
+
+	base := &slowStubObserved{delay: 40 * time.Millisecond}
+	svc := service.NewCachedObservedService(base, store)
+
+	const goroutines = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, goroutines)
+	counts := make(chan int, goroutines)
+
+	for range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ov, err := svc.Overview(ctx, "obs-concurrent")
+			if err != nil {
+				errs <- err
+				return
+			}
+			counts <- ov.Summary.WatchingCount
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(counts)
+
+	for err := range errs {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if base.calls != 1 {
+		t.Fatalf("singleflight harus menggabungkan 8 miss bersamaan jadi 1 call DB, aktual=%d", base.calls)
+	}
+	for c := range counts {
+		if c != 1 {
+			t.Fatalf("semua caller harus mendapat hasil yang sama (1), aktual=%d", c)
+		}
+	}
+}

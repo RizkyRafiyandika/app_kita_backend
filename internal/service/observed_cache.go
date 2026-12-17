@@ -4,8 +4,6 @@ import (
 	"app-kita/internal/cache"
 	"app-kita/internal/model"
 	"context"
-	"encoding/json"
-	"log/slog"
 	"strconv"
 	"time"
 )
@@ -13,21 +11,27 @@ import (
 const (
 	familyOverviewCacheTTL  = 30 * time.Second
 	observedHistoryCacheTTL = 60 * time.Second
+	cacheLoadTimeout        = 15 * time.Second
 )
 
 // cachedObservedService membungkus ObservedService dengan pola Cache-Aside berbasis Redis +
-// versioned namespace (O(1) invalidation). Jika store == nil atau Redis sedang gangguan, otomatis
-// jatuh ke query Postgres seperti biasa (fail-open).
+// versioned namespace (O(1) invalidation) serta cache.Flight (singleflight anti-stampede).
+// Jika store == nil atau Redis sedang gangguan, otomatis jatuh ke Postgres (fail-open).
 type cachedObservedService struct {
-	base  ObservedService
-	store cache.Store
+	base   ObservedService
+	store  cache.Store
+	flight *cache.Flight
 }
 
 func NewCachedObservedService(base ObservedService, store cache.Store) ObservedService {
 	if store == nil {
 		return base
 	}
-	return &cachedObservedService{base: base, store: store}
+	return &cachedObservedService{
+		base:   base,
+		store:  store,
+		flight: cache.NewFlight(store, cacheLoadTimeout),
+	}
 }
 
 func (c *cachedObservedService) List(ctx context.Context, observerID string) ([]model.ObservedPatientView, error) {
@@ -42,43 +46,17 @@ func (c *cachedObservedService) Today(ctx context.Context, observerID, patientID
 func (c *cachedObservedService) History(ctx context.Context, observerID, patientID string, days int) (*ObservedHistory, error) {
 	patVer := c.store.Version(ctx, cache.FamilyPatientVersionKey(patientID))
 	key := "obs:hist:" + patientID + ":v" + patVer + ":" + observerID + ":" + strconv.Itoa(days)
-	if raw, ok := c.store.Get(ctx, key); ok {
-		var out ObservedHistory
-		if err := json.Unmarshal(raw, &out); err == nil {
-			return &out, nil
-		}
-		slog.Warn("cache: unmarshal observed history gagal, fallback ke DB", "key", key)
-	}
-
-	res, err := c.base.History(ctx, observerID, patientID, days)
-	if err != nil {
-		return nil, err
-	}
-	if raw, err := json.Marshal(res); err == nil {
-		c.store.Set(ctx, key, raw, observedHistoryCacheTTL)
-	}
-	return res, nil
+	return cache.FetchJSON(ctx, c.flight, key, observedHistoryCacheTTL, "observed history", func(sfCtx context.Context) (*ObservedHistory, error) {
+		return c.base.History(sfCtx, observerID, patientID, days)
+	})
 }
 
 func (c *cachedObservedService) Overview(ctx context.Context, userID string) (*FamilyOverview, error) {
 	ver := c.store.Version(ctx, cache.FamilyUserVersionKey(userID))
 	key := "fam:ov:" + userID + ":v" + ver
-	if raw, ok := c.store.Get(ctx, key); ok {
-		var out FamilyOverview
-		if err := json.Unmarshal(raw, &out); err == nil {
-			return &out, nil
-		}
-		slog.Warn("cache: unmarshal family overview gagal, fallback ke DB", "key", key)
-	}
-
-	res, err := c.base.Overview(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if raw, err := json.Marshal(res); err == nil {
-		c.store.Set(ctx, key, raw, familyOverviewCacheTTL)
-	}
-	return res, nil
+	return cache.FetchJSON(ctx, c.flight, key, familyOverviewCacheTTL, "family overview", func(sfCtx context.Context) (*FamilyOverview, error) {
+		return c.base.Overview(sfCtx, userID)
+	})
 }
 
 func (c *cachedObservedService) MarkAlertsRead(ctx context.Context, userID string) (time.Time, error) {
