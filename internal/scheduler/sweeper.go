@@ -61,6 +61,7 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 		linkRepo := repository.NewFamilyLinkRepository(tx)
 		devRepo := repository.NewDeviceRepository(tx)
 		userRepo := repository.NewUserRepository(tx)
+		ctrlRepo := repository.NewControlVisitRepository(tx)
 		outbox := repository.NewOutboxRepository(tx)
 
 		observersOf := cachedObservers(ctx, linkRepo)
@@ -195,6 +196,11 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 					return fmt.Errorf("enqueue contact_lost dev %s obs %s: %w", dev.ID, observerID, err)
 				}
 			}
+		}
+
+		// --- Bagian 4: pengingat jadwal kontrol dokter & daftar antrean ke keluarga ---
+		if err := sweepControlVisits(ctx, ctrlRepo, observersOf, enqueue, now); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -390,6 +396,170 @@ func priorityOrDefault(p string) string {
 		return model.PriorityNormal
 	}
 	return p
+}
+
+func controlLabelOrDefault(label *string) string {
+	if label != nil && strings.TrimSpace(*label) != "" {
+		return strings.TrimSpace(*label)
+	}
+	return "kontrol rutin"
+}
+
+func sweepControlVisits(
+	ctx context.Context,
+	ctrlRepo repository.ControlVisitRepository,
+	observersOf func(patientID string) ([]string, error),
+	enqueue func(*model.NotificationOutbox) error,
+	now time.Time,
+) error {
+	// 4a. Daftar antrean (H-15 menit sebelum ticket_open_at)
+	warRows, err := ctrlRepo.FindDueWarTickets(ctx, now, now.Add(15*time.Minute))
+	if err != nil {
+		return fmt.Errorf("cari war ticket kontrol: %w", err)
+	}
+	for i := range warRows {
+		c := &warRows[i]
+		if c.TicketOpenAt == nil {
+			continue
+		}
+		observers, err := observersOf(c.PatientID)
+		if err != nil {
+			return fmt.Errorf("cari observer kontrol %s: %w", c.ID, err)
+		}
+		localTime := c.TicketOpenAt.UTC().Format("15:04")
+		if c.TicketOpenLabel != nil && *c.TicketOpenLabel != "" {
+			localTime = *c.TicketOpenLabel
+		}
+		msg := notifier.Render(ctx, model.TplControlWarTicket, notifier.Vars{
+			"patient_name":  nameOrDefault(c.PatientName),
+			"control_label": controlLabelOrDefault(c.PublicLabel),
+			"local_label":   localTime,
+		})
+		for _, obsID := range observers {
+			item := &model.NotificationOutbox{
+				ID:           uuid.Must(uuid.NewV7()).String(),
+				TargetUserID: obsID,
+				DedupeKey:    fmt.Sprintf("ctrl_war:%s:%s:%d", c.ID, obsID, c.TicketOpenAt.UTC().Unix()),
+				Payload: model.NotifPayload{
+					Title: msg.Title,
+					Body:  msg.Body,
+					Data: notifier.WithTemplateDialog(msg, map[string]string{
+						"type":                   "control_war_ticket",
+						"control_id":             c.ID,
+						"patient_id":             c.PatientID,
+						"refresh":                "observed_today",
+						notifier.DataKeyChannel:  model.AndroidChannelFamilyAlert,
+						notifier.DataKeyRoute:    notifier.RouteObserved(c.PatientID),
+						notifier.DataKeyPriority: model.PriorityImportant,
+					}),
+					TTLSeconds: 1800,
+				},
+			}
+			if err := enqueue(item); err != nil {
+				return fmt.Errorf("enqueue control war_ticket %s: %w", c.ID, err)
+			}
+		}
+	}
+
+	// 4b. Pengingat H-1 (20..26 jam sebelum scheduled_at)
+	upRows, err := ctrlRepo.FindUpcomingTomorrow(ctx, now.Add(20*time.Hour), now.Add(26*time.Hour))
+	if err != nil {
+		return fmt.Errorf("cari kontrol besok: %w", err)
+	}
+	for i := range upRows {
+		c := &upRows[i]
+		if c.ScheduledAt == nil {
+			continue
+		}
+		observers, err := observersOf(c.PatientID)
+		if err != nil {
+			return fmt.Errorf("cari observer kontrol besok %s: %w", c.ID, err)
+		}
+		localDate := c.ScheduledAt.UTC().Format("2006-01-02")
+		if c.ScheduledLocalDate != nil && *c.ScheduledLocalDate != "" {
+			localDate = *c.ScheduledLocalDate
+		}
+		localTime := c.ScheduledAt.UTC().Format("15:04")
+		if c.ScheduledLocalLabel != nil && *c.ScheduledLocalLabel != "" {
+			localTime = *c.ScheduledLocalLabel
+		}
+		msg := notifier.Render(ctx, model.TplControlUpcoming, notifier.Vars{
+			"patient_name":  nameOrDefault(c.PatientName),
+			"control_label": controlLabelOrDefault(c.PublicLabel),
+			"local_date":    localDate,
+			"local_label":   localTime,
+		})
+		for _, obsID := range observers {
+			item := &model.NotificationOutbox{
+				ID:           uuid.Must(uuid.NewV7()).String(),
+				TargetUserID: obsID,
+				DedupeKey:    fmt.Sprintf("ctrl_up:%s:%s:%s", c.ID, obsID, localDate),
+				Payload: model.NotifPayload{
+					Title: msg.Title,
+					Body:  msg.Body,
+					Data: notifier.WithTemplateDialog(msg, map[string]string{
+						"type":                   "control_upcoming",
+						"control_id":             c.ID,
+						"patient_id":             c.PatientID,
+						"refresh":                "observed_today",
+						notifier.DataKeyChannel:  model.AndroidChannelFamilyAlert,
+						notifier.DataKeyRoute:    notifier.RouteObserved(c.PatientID),
+						notifier.DataKeyPriority: model.PriorityNormal,
+					}),
+				},
+			}
+			if err := enqueue(item); err != nil {
+				return fmt.Errorf("enqueue control upcoming %s: %w", c.ID, err)
+			}
+		}
+	}
+
+	// 4c. Rujukan BPJS segera berakhir (dalam 14 hari ke depan)
+	todayStr := now.UTC().Format("2006-01-02")
+	horizonStr := now.UTC().AddDate(0, 0, 14).Format("2006-01-02")
+	refRows, err := ctrlRepo.FindExpiringReferrals(ctx, todayStr, horizonStr)
+	if err != nil {
+		return fmt.Errorf("cari rujukan berakhir: %w", err)
+	}
+	for i := range refRows {
+		c := &refRows[i]
+		if c.ReferralExpiresDate == nil || *c.ReferralExpiresDate == "" {
+			continue
+		}
+		observers, err := observersOf(c.PatientID)
+		if err != nil {
+			return fmt.Errorf("cari observer rujukan %s: %w", c.ID, err)
+		}
+		msg := notifier.Render(ctx, model.TplControlReferralExpiring, notifier.Vars{
+			"patient_name":  nameOrDefault(c.PatientName),
+			"control_label": controlLabelOrDefault(c.PublicLabel),
+			"referral_date": *c.ReferralExpiresDate,
+		})
+		for _, obsID := range observers {
+			item := &model.NotificationOutbox{
+				ID:           uuid.Must(uuid.NewV7()).String(),
+				TargetUserID: obsID,
+				DedupeKey:    fmt.Sprintf("ctrl_ref:%s:%s:%s", c.ID, obsID, *c.ReferralExpiresDate),
+				Payload: model.NotifPayload{
+					Title: msg.Title,
+					Body:  msg.Body,
+					Data: notifier.WithTemplateDialog(msg, map[string]string{
+						"type":                   "control_referral_expiring",
+						"control_id":             c.ID,
+						"patient_id":             c.PatientID,
+						"refresh":                "observed_today",
+						notifier.DataKeyChannel:  model.AndroidChannelFamilyAlert,
+						notifier.DataKeyRoute:    notifier.RouteObserved(c.PatientID),
+						notifier.DataKeyPriority: model.PriorityImportant,
+					}),
+				},
+			}
+			if err := enqueue(item); err != nil {
+				return fmt.Errorf("enqueue control referral %s: %w", c.ID, err)
+			}
+		}
+	}
+	return nil
 }
 
 // TickLocked mencoba mengambil distributed lock sebelum menjalankan Tick. Jika instance lain

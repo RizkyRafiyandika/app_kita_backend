@@ -47,6 +47,11 @@ const (
 	TplProposalCreated       = "proposal.created"
 	TplDeviceTransferRequest = "device.transfer_request"
 	TplSessionMoved          = "session.moved"
+
+	// Push ke Observer untuk jadwal kontrol dokter & daftar antrean (migrasi 00031).
+	TplControlWarTicket        = "control.war_ticket"
+	TplControlUpcoming         = "control.upcoming"
+	TplControlReferralExpiring = "control.referral_expiring"
 )
 
 const (

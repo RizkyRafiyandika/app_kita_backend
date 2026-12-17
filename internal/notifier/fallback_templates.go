@@ -89,6 +89,18 @@ var fallbackTemplates = map[string]model.NotificationTemplate{
 	model.TplSessionMoved: {Channel: model.TemplateChannelPush, Audience: model.TemplateAudiencePatient,
 		Title: "Akunmu dipindahkan ke HP lain",
 		Body:  "Pengingat obat sekarang aktif di {{to_device_name}}. Pengingat di HP ini dihentikan."},
+	model.TplControlWarTicket: {Channel: model.TemplateChannelPush, Audience: model.TemplateAudienceObserver,
+		Title: "{{patient_name}} butuh bantuan daftar antrean",
+		Body:  "Pendaftaran {{control_label}} dibuka jam {{local_label}} (sekitar 15 menit lagi).",
+		DialogMode: strPtr(DialogModeInfo), DialogBadge: strPtr("Bantu daftar antrean"), DialogTone: strPtr("warning"), DialogIcon: strPtr("warning"), DialogAction: strPtr("Lihat kabar")},
+	model.TplControlUpcoming: {Channel: model.TemplateChannelPush, Audience: model.TemplateAudienceObserver,
+		Title: "Pengingat besok: {{patient_name}} ada jadwal kontrol",
+		Body:  "{{control_label}} terjadwal {{local_date}} jam {{local_label}}.",
+		DialogMode: strPtr(DialogModeInfo), DialogBadge: strPtr("Jadwal kontrol"), DialogTone: strPtr("info"), DialogIcon: strPtr("info"), DialogAction: strPtr("Lihat kabar")},
+	model.TplControlReferralExpiring: {Channel: model.TemplateChannelPush, Audience: model.TemplateAudienceObserver,
+		Title: "Rujukan {{patient_name}} segera berakhir",
+		Body:  "Masa berlaku rujukan untuk {{control_label}} berakhir pada {{referral_date}}.",
+		DialogMode: strPtr(DialogModeInfo), DialogBadge: strPtr("Rujukan BPJS"), DialogTone: strPtr("warning"), DialogIcon: strPtr("warning"), DialogAction: strPtr("Lihat kabar")},
 }
 
 // FallbackTemplates mengembalikan salinan fallback (kunci → template, Key & Locale terisi) untuk

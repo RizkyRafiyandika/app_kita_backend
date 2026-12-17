@@ -28,12 +28,13 @@ type SyncRepository interface {
 // langsung di sini -- repository cuma nyimpen nilai yang dikasih, service yang mutusin "jam
 // berapa sekarang" (biar testable, pola sama kayak AuthService).
 type SyncInput struct {
-	PatientID    string
-	DeviceID     string
-	Now          time.Time
-	HorizonUntil time.Time
-	Items        []model.SharedItem
-	Occurrences  []model.Occurrence
+	PatientID     string
+	DeviceID      string
+	Now           time.Time
+	HorizonUntil  time.Time
+	Items         []model.SharedItem
+	Occurrences   []model.Occurrence
+	ControlVisits []model.ControlVisit
 	// ActiveItemIDs: nil = jangan bersihkan apa pun (lihat model.SyncRequest).
 	ActiveItemIDs *[]string
 }
@@ -123,6 +124,27 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 		if in.ActiveItemIDs != nil {
 			if err := pruneOrphans(tx, in.PatientID, in.Now, *in.ActiveItemIDs); err != nil {
 				return err
+			}
+		}
+
+		if len(in.ControlVisits) > 0 {
+			ctrlRepo := NewControlVisitRepository(tx)
+			for i := range in.ControlVisits {
+				cv := &in.ControlVisits[i]
+				cv.PatientID = in.PatientID // paksa identitas token
+				cv.UpdatedAt = in.Now
+				if cv.CreatedAt.IsZero() {
+					cv.CreatedAt = in.Now
+				}
+				accepted, err := ctrlRepo.Upsert(ctx, cv)
+				if err != nil {
+					return err
+				}
+				if accepted {
+					result.Accepted++
+				} else {
+					result.Rejected = append(result.Rejected, cv.ID)
+				}
 			}
 		}
 

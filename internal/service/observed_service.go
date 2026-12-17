@@ -54,14 +54,31 @@ type ObservedContact struct {
 	ScheduleCoversDate bool       `json:"schedule_covers_date"`
 }
 
+// ObservedControlVisit adalah tampilan aman privasi (P4) jadwal kontrol dokter untuk Observer.
+// VIEW_BASIC tidak menerima PublicLabel; VIEW_FULL ke atas menerimanya.
+type ObservedControlVisit struct {
+	ID                  string     `json:"id"`
+	PublicLabel         *string    `json:"public_label,omitempty"`
+	Status              string     `json:"status"`
+	TargetDate          *string    `json:"target_date,omitempty"`
+	TicketOpenAt        *time.Time `json:"ticket_open_at,omitempty"`
+	TicketOpenLabel     *string    `json:"ticket_open_label,omitempty"`
+	ScheduledAt         *time.Time `json:"scheduled_at,omitempty"`
+	ScheduledLocalDate  *string    `json:"scheduled_local_date,omitempty"`
+	ScheduledLocalLabel *string    `json:"scheduled_local_label,omitempty"`
+	ReferralExpiresDate *string    `json:"referral_expires_date,omitempty"`
+	NeedHelpBooking     bool       `json:"need_help_booking"`
+}
+
 // ObservedToday adalah balasan GET /observed/:patient_id/today.
 type ObservedToday struct {
-	PatientID       string          `json:"patient_id"`
-	PermissionLevel string          `json:"permission_level"`
-	Date            string          `json:"date"`
-	DateSource      string          `json:"date_source"`
-	Items           []ObservedItem  `json:"items"`
-	Contact         ObservedContact `json:"contact"`
+	PatientID       string                 `json:"patient_id"`
+	PermissionLevel string                 `json:"permission_level"`
+	Date            string                 `json:"date"`
+	DateSource      string                 `json:"date_source"`
+	Items           []ObservedItem         `json:"items"`
+	ControlVisits   []ObservedControlVisit `json:"control_visits,omitempty"`
+	Contact         ObservedContact        `json:"contact"`
 }
 
 type StatusCounts struct {
@@ -169,12 +186,13 @@ type ObservedService interface {
 }
 
 type observedService struct {
-	links   repository.FamilyLinkRepository
-	occ     repository.OccurrenceRepository
-	users   repository.UserRepository
-	devices repository.DeviceRepository
-	manage  repository.ManageRepository
-	now     func() time.Time
+	links    repository.FamilyLinkRepository
+	occ      repository.OccurrenceRepository
+	users    repository.UserRepository
+	devices  repository.DeviceRepository
+	manage   repository.ManageRepository
+	controls repository.ControlVisitRepository
+	now      func() time.Time
 }
 
 func NewObservedService(links repository.FamilyLinkRepository, occ repository.OccurrenceRepository,
@@ -189,6 +207,15 @@ func NewObservedServiceWithManage(links repository.FamilyLinkRepository, occ rep
 	users repository.UserRepository, devices repository.DeviceRepository, manage repository.ManageRepository) ObservedService {
 	return &observedService{
 		links: links, occ: occ, users: users, devices: devices, manage: manage,
+		now: func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func NewObservedServiceFull(links repository.FamilyLinkRepository, occ repository.OccurrenceRepository,
+	users repository.UserRepository, devices repository.DeviceRepository,
+	manage repository.ManageRepository, controls repository.ControlVisitRepository) ObservedService {
+	return &observedService{
+		links: links, occ: occ, users: users, devices: devices, manage: manage, controls: controls,
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -231,9 +258,35 @@ func (s *observedService) Today(ctx context.Context, observerID, patientID, date
 	for _, r := range rows {
 		items = append(items, toItem(r, full))
 	}
+
+	var controls []ObservedControlVisit
+	if s.controls != nil {
+		if crows, err := s.controls.ListActiveForObserver(ctx, patientID); err == nil && len(crows) > 0 {
+			controls = make([]ObservedControlVisit, 0, len(crows))
+			for _, cv := range crows {
+				out := ObservedControlVisit{
+					ID:                  cv.ID,
+					Status:              cv.Status,
+					TargetDate:          cv.TargetDate,
+					TicketOpenAt:        cv.TicketOpenAt,
+					TicketOpenLabel:     cv.TicketOpenLabel,
+					ScheduledAt:         cv.ScheduledAt,
+					ScheduledLocalDate:  cv.ScheduledLocalDate,
+					ScheduledLocalLabel: cv.ScheduledLocalLabel,
+					ReferralExpiresDate: cv.ReferralExpiresDate,
+					NeedHelpBooking:     cv.NeedHelpBooking,
+				}
+				if full {
+					out.PublicLabel = cv.PublicLabel
+				}
+				controls = append(controls, out)
+			}
+		}
+	}
+
 	return &ObservedToday{
 		PatientID: patientID, PermissionLevel: link.PermissionLevel,
-		Date: day, DateSource: source, Items: items, Contact: contact,
+		Date: day, DateSource: source, Items: items, ControlVisits: controls, Contact: contact,
 	}, nil
 }
 
@@ -436,6 +489,11 @@ func todayNeedsCheck(t *ObservedToday) bool {
 	}
 	for _, it := range t.Items {
 		if it.Status == model.StatusMissed || it.Status == model.StatusNoReport || it.Status == model.StatusUnreminded {
+			return true
+		}
+	}
+	for _, cv := range t.ControlVisits {
+		if cv.Status == model.ControlWaitingTicket && cv.NeedHelpBooking {
 			return true
 		}
 	}

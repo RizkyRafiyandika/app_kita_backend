@@ -154,7 +154,14 @@ func SetupRoutesWithOptions(app *fiber.App, db *gorm.DB, notif notifier.Notifier
 	manageRepo := repository.NewManageRepository(db)
 	linkSvc := service.NewFamilyLinkService(linkRepo, userRepo)
 	observedSvc := service.NewCachedObservedService(
-		service.NewObservedServiceWithManage(linkRepo, repository.NewOccurrenceRepository(db), userRepo, deviceRepo, manageRepo),
+		service.NewObservedServiceFull(
+			linkRepo,
+			repository.NewOccurrenceRepository(db),
+			userRepo,
+			deviceRepo,
+			manageRepo,
+			repository.NewControlVisitRepository(db),
+		),
 		cacheStore,
 	)
 	linkHandler := handler.NewFamilyLinkHandler(linkSvc, observedSvc)

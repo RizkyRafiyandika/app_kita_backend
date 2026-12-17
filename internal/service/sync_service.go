@@ -19,8 +19,9 @@ import (
 const (
 	// Batas ukuran satu batch. Unggah awal (§14.6) untuk 5 obat x 3 dosis x 44 hari = 660
 	// occurrence, jadi 1000 masih longgar; lebih dari itu klien wajib memecah batch.
-	maxSyncItems       = 500
-	maxSyncOccurrences = 1000
+	maxSyncItems         = 500
+	maxSyncOccurrences   = 1000
+	maxSyncControlVisits = 100
 
 	maxPublicLabel = 100
 	maxWindowMin   = 24 * 60
@@ -30,7 +31,10 @@ const (
 	maxHorizonAhead = 60 * 24 * time.Hour
 )
 
-var localLabelPattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+var (
+	localLabelPattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+	isoDatePattern    = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+)
 
 // ErrDeviceInactive: akun ini aktif di HP lain; HP ini harus "dipindahkan" dulu (§12.4).
 var ErrDeviceInactive = errors.New("device ini tidak aktif untuk akun ini; pindahkan pengingat ke HP ini dulu")
@@ -70,6 +74,7 @@ func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req 
 		HorizonUntil:  req.HorizonUntil,
 		Items:         req.Items,
 		Occurrences:   req.Occurrences,
+		ControlVisits: req.ControlVisits,
 		ActiveItemIDs: req.ActiveItemIDs,
 	})
 	if errors.Is(err, repository.ErrDeviceInactive) {
@@ -139,9 +144,9 @@ func validateSync(req model.SyncRequest, now time.Time) error {
 	if req.HorizonUntil.After(now.Add(maxHorizonAhead)) {
 		return fmt.Errorf("%w: horizon_until maksimal %d hari ke depan", ErrValidation, int(maxHorizonAhead.Hours()/24))
 	}
-	if len(req.Items) > maxSyncItems || len(req.Occurrences) > maxSyncOccurrences {
-		return fmt.Errorf("%w: satu batch maksimal %d item dan %d occurrence, pecah jadi beberapa request",
-			ErrValidation, maxSyncItems, maxSyncOccurrences)
+	if len(req.Items) > maxSyncItems || len(req.Occurrences) > maxSyncOccurrences || len(req.ControlVisits) > maxSyncControlVisits {
+		return fmt.Errorf("%w: satu batch maksimal %d item, %d occurrence, dan %d jadwal kontrol, pecah jadi beberapa request",
+			ErrValidation, maxSyncItems, maxSyncOccurrences, maxSyncControlVisits)
 	}
 
 	if req.ActiveItemIDs != nil {
@@ -193,6 +198,32 @@ func validateSync(req model.SyncRequest, now time.Time) error {
 			return bad("outcome harus NONE, TAKEN, SKIPPED, atau SNOOZED")
 		case o.ClientRev < 0:
 			return bad("client_rev tidak boleh negatif")
+		}
+	}
+
+	for i, c := range req.ControlVisits {
+		bad := func(reason string) error {
+			return fmt.Errorf("%w: control_visits[%d] (%s): %s", ErrValidation, i, c.ID, reason)
+		}
+		switch {
+		case !isUUID(c.ID):
+			return bad("id harus UUID")
+		case c.PublicLabel != nil && utf8.RuneCountInString(*c.PublicLabel) > 80:
+			return bad("public_label maksimal 80 karakter")
+		case !oneOf(c.Status, model.ControlWaitingTicket, model.ControlScheduled, model.ControlInProgress, model.ControlCompleted, model.ControlCancelled):
+			return bad("status tidak dikenal")
+		case c.TargetDate != nil && !isoDatePattern.MatchString(*c.TargetDate):
+			return bad(`target_date harus "YYYY-MM-DD"`)
+		case c.TicketOpenLabel != nil && !localLabelPattern.MatchString(*c.TicketOpenLabel):
+			return bad(`ticket_open_label harus "HH:mm"`)
+		case c.ScheduledLocalDate != nil && !isoDatePattern.MatchString(*c.ScheduledLocalDate):
+			return bad(`scheduled_local_date harus "YYYY-MM-DD"`)
+		case c.ScheduledLocalLabel != nil && !localLabelPattern.MatchString(*c.ScheduledLocalLabel):
+			return bad(`scheduled_local_label harus "HH:mm"`)
+		case c.ReferralExpiresDate != nil && !isoDatePattern.MatchString(*c.ReferralExpiresDate):
+			return bad(`referral_expires_date harus "YYYY-MM-DD"`)
+		case c.ClientRev < 1:
+			return bad("client_rev minimal 1")
 		}
 	}
 	return nil
