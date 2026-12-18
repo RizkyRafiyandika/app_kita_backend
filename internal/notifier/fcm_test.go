@@ -49,6 +49,20 @@ func TestBuildMessage_AndroidChannelAndTagStayInData(t *testing.T) {
 	if m.Android.Notification != nil {
 		t.Fatalf("AndroidNotification tidak dipakai pada mode data-only: %+v", m.Android.Notification)
 	}
+	if m.Android.CollapseKey != "occ:"+occ {
+		t.Fatalf("CollapseKey dosis mau occ:%s, dapat %q", occ, m.Android.CollapseKey)
+	}
+}
+
+func TestBuildMessage_CollapseKeyForObservedSyncAndNoneOtherwise(t *testing.T) {
+	syncMsg := buildMessage("tok", Message{Data: map[string]string{"type": "observed_sync", "patient_id": "p-1"}})
+	if syncMsg.Android.CollapseKey != "sync:p-1" {
+		t.Fatalf("CollapseKey observed_sync mau sync:p-1, dapat %q", syncMsg.Android.CollapseKey)
+	}
+	plain := buildMessage("tok", Message{Title: "Halo", Body: "Isi", Data: map[string]string{"type": "link_claimed"}})
+	if plain.Android.CollapseKey != "" {
+		t.Fatalf("pesan non-dosis/non-sync tidak boleh memakai CollapseKey, dapat %q", plain.Android.CollapseKey)
+	}
 }
 
 func TestBuildMessage_VisibleWithoutRouteOpensHome(t *testing.T) {

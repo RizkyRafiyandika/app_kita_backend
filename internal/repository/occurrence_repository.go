@@ -33,6 +33,16 @@ type OccurrenceRepository interface {
 	MarkSyncRequested(ctx context.Context, ids []string, now time.Time) error
 	// MarkNoReport: keluarga sudah dikabari "belum ada kabar" untuk occurrence ini.
 	MarkNoReport(ctx context.Context, ids []string, now time.Time) error
+	// ClaimDueReminders mengunci (FOR UPDATE SKIP LOCKED) occurrence aktif yang siap dikabarkan ke
+	// Observer (awal maupun pengulangan IMPORTANT/URGENT) selama jendela dosis masih buka.
+	ClaimDueReminders(ctx context.Context, asOf time.Time, limit int) ([]model.DueReminderCandidate, error)
+	// ClaimDueRemindersByIDs sama seperti ClaimDueReminders tetapi dibatasi pada id tertentu untuk
+	// pengiriman instan saat HP Patient baru saja sync (mengizinkan toleransi skew jam 1 menit).
+	ClaimDueRemindersByIDs(ctx context.Context, ids []string, asOf time.Time) ([]model.DueReminderCandidate, error)
+	// UpdateObserverReminder memperbarui jumlah pengiriman dan jadwal pengingat berikutnya.
+	UpdateObserverReminder(ctx context.Context, id string, count int, nextAt *time.Time) error
+	// UpdateObserverNextRemindAt hanya menggeser / mengosongkan jadwal pengingat berikutnya.
+	UpdateObserverNextRemindAt(ctx context.Context, id string, nextAt *time.Time) error
 	// FindForObserver: occurrence patient dengan local_date dalam [from, to] (YYYY-MM-DD), status
 	// dari reported_status() (NO_REPORT kalau HP belum sync sejak jendela tutup), urut due_at.
 	// Baris notify_observer=false tidak ikut (§5.2).
@@ -58,7 +68,7 @@ func (r *occurrenceRepository) Upsert(ctx context.Context, data *model.Occurrenc
 		Columns: []clause.Column{{Name: "patient_id"}, {Name: "item_id"}, {Name: "due_at"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"window_min", "local_label", "local_date", "delivery_state",
-			"fired_at", "outcome", "acted_at", "notify_observer",
+			"fired_at", "outcome", "acted_at", "snoozed_until", "notify_observer",
 			"origin_device", "client_rev",
 		}),
 		Where: clause.Where{
@@ -78,7 +88,8 @@ func (r *occurrenceRepository) FindByIDs(ctx context.Context, ids []string) (map
 	}
 	var rows []model.Occurrence
 	if err := r.db.WithContext(ctx).
-		Select("id", "patient_id", "item_id", "due_at").
+		Select("id", "patient_id", "item_id", "due_at", "outcome", "delivery_state",
+			"notify_observer", "snoozed_until", "observer_remind_count", "observer_next_remind_at").
 		Where("id IN ?", ids).
 		Find(&rows).Error; err != nil {
 		return nil, err
@@ -167,13 +178,95 @@ func (r *occurrenceRepository) stamp(ctx context.Context, column string, ids []s
 		Update(column, now).Error
 }
 
+const dueReminderSelect = `
+	SELECT o.id, o.patient_id, COALESCE(u.display_name, '') AS patient_name,
+	       o.item_id, COALESCE(s.public_label, '') AS item_label,
+	       COALESCE(s.priority, 'NORMAL') AS priority,
+	       s.key_version, s.encrypted_payload,
+	       o.local_label, o.due_at, o.window_min, o.snoozed_until, u.last_sync_at,
+	       o.observer_remind_count, o.observer_next_remind_at,
+	       (SELECT COUNT(*) FROM occurrences o2
+	         WHERE o2.patient_id = o.patient_id AND o2.local_date = o.local_date
+	           AND o2.notify_observer = true
+	           AND (o2.due_at < o.due_at OR (o2.due_at = o.due_at AND o2.id <= o.id))) AS slot_index,
+	       (SELECT COUNT(*) FROM occurrences o2
+	         WHERE o2.patient_id = o.patient_id AND o2.local_date = o.local_date
+	           AND o2.notify_observer = true) AS slot_total
+	FROM occurrences o
+	JOIN users u ON u.id = o.patient_id
+	LEFT JOIN shared_items s ON s.id = o.item_id AND s.patient_id = o.patient_id`
+
+const dueReminderReadyPredicate = `
+	  AND o.outcome IN ('NONE', 'SNOOZED')
+	  AND o.notify_observer = true
+	  AND o.swept_at IS NULL
+	  AND o.due_at + make_interval(mins => o.window_min) > ?
+	  AND o.due_at < u.horizon_until
+	  AND (o.snoozed_until IS NULL OR o.snoozed_until <= ?)
+	  AND (
+	      (o.observer_remind_count = 0 AND o.observer_next_remind_at IS NULL)
+	      OR (o.observer_next_remind_at IS NOT NULL AND o.observer_next_remind_at <= ?)
+	  )
+	  AND EXISTS (
+	      SELECT 1 FROM family_links fl
+	      WHERE fl.patient_id = o.patient_id AND fl.status = 'active' AND fl.observer_id IS NOT NULL
+	  )`
+
+func (r *occurrenceRepository) ClaimDueReminders(ctx context.Context, asOf time.Time, limit int) ([]model.DueReminderCandidate, error) {
+	var rows []model.DueReminderCandidate
+	err := r.db.WithContext(ctx).Raw(
+		dueReminderSelect+`
+		WHERE o.due_at <= ?`+dueReminderReadyPredicate+`
+		ORDER BY COALESCE(o.observer_next_remind_at, o.due_at)
+		LIMIT ?
+		FOR UPDATE OF o SKIP LOCKED`,
+		asOf, asOf, asOf, asOf, limit,
+	).Scan(&rows).Error
+	return rows, err
+}
+
+func (r *occurrenceRepository) ClaimDueRemindersByIDs(ctx context.Context, ids []string, asOf time.Time) ([]model.DueReminderCandidate, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var rows []model.DueReminderCandidate
+	// Toleransi skew jam 1 menit bila alarm HP Patient berbunyi sedikit lebih awal dari jam server.
+	dueCeiling := asOf.Add(time.Minute)
+	err := r.db.WithContext(ctx).Raw(
+		dueReminderSelect+`
+		WHERE o.id IN ?
+		  AND o.due_at <= ?`+dueReminderReadyPredicate+`
+		ORDER BY o.due_at
+		FOR UPDATE OF o SKIP LOCKED`,
+		ids, dueCeiling, asOf, dueCeiling, dueCeiling,
+	).Scan(&rows).Error
+	return rows, err
+}
+
+func (r *occurrenceRepository) UpdateObserverReminder(ctx context.Context, id string, count int, nextAt *time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.Occurrence{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"observer_remind_count":   count,
+			"observer_next_remind_at": nextAt,
+		}).Error
+}
+
+func (r *occurrenceRepository) UpdateObserverNextRemindAt(ctx context.Context, id string, nextAt *time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.Occurrence{}).
+		Where("id = ?", id).
+		Update("observer_next_remind_at", nextAt).Error
+}
+
 func (r *occurrenceRepository) FindForObserver(ctx context.Context, patientID, from, to string) ([]model.ObservedOccurrence, error) {
 	var rows []model.ObservedOccurrence
 	err := r.db.WithContext(ctx).
 		Table("occurrences AS o").
 		Select(`o.id, o.item_id, o.due_at, o.local_label, o.local_date,
 			reported_status(o.outcome, o.delivery_state, o.due_at, o.window_min, u.last_sync_at) AS status,
-			s.public_label`).
+			s.public_label,
+			COALESCE(s.priority, 'NORMAL') AS priority,
+			CASE WHEN o.outcome = 'SNOOZED' THEN o.snoozed_until ELSE NULL END AS snoozed_until`).
 		Joins("JOIN users u ON u.id = o.patient_id").
 		Joins("LEFT JOIN shared_items s ON s.id = o.item_id AND s.patient_id = o.patient_id").
 		Where("o.patient_id = ? AND o.local_date BETWEEN ? AND ? AND o.notify_observer", patientID, from, to).

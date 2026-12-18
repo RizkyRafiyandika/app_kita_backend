@@ -124,6 +124,25 @@ func (h *FamilyLinkHandler) ObservedHistory(c fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "data": data})
 }
 
+// SetObservedOfflineMute: POST /observed/:patient_id/offline-mute -- body { "muted": true|false }.
+func (h *FamilyLinkHandler) SetObservedOfflineMute(c fiber.Ctx) error {
+	var req struct {
+		Muted bool `json:"muted"`
+	}
+	if err := c.Bind().Body(&req); err != nil {
+		return badBody(c)
+	}
+	p := middleware.CurrentUser(c)
+	muted, err := h.observed.SetOfflineMute(c.Context(), p.UserID, c.Params("patient_id"), req.Muted)
+	if err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status": "success",
+		"data":   fiber.Map{"muted_while_offline": muted},
+	})
+}
+
 // FamilyOverview: GET /family/overview -- ringkasan keluarga & status harian semua anggota aktif
 // dalam 1 request untuk Beranda & tab Keluarga.
 func (h *FamilyLinkHandler) FamilyOverview(c fiber.Ctx) error {

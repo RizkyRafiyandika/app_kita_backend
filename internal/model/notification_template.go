@@ -30,6 +30,13 @@ const (
 )
 const (
 	// Ke Observer, tentang dosis Patient.
+	TplDoseDue                  = "dose.due"
+	TplDoseDueImportant         = "dose.due.important"
+	TplDoseDueUrgent            = "dose.due.urgent"
+	TplDoseDueRepeat            = "dose.due.repeat"
+	TplDoseDueRepeatUrgent      = "dose.due.repeat.urgent"
+	TplDoseDueOffline           = "dose.due.offline"
+	TplDoseDueOfflineUrgent     = "dose.due.offline.urgent"
 	TplDoseMissed               = "dose.missed"
 	TplDoseUnreminded           = "dose.unreminded"
 	TplDoseNoReport             = "dose.no_report"

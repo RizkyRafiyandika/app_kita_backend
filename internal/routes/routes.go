@@ -197,6 +197,7 @@ func SetupRoutesWithOptions(app *fiber.App, db *gorm.DB, notif notifier.Notifier
 	api.Get("/observed", requireAuth, linkHandler.ListObserved)
 	api.Get("/observed/:patient_id/today", requireAuth, linkHandler.ObservedToday)
 	api.Get("/observed/:patient_id/history", requireAuth, linkHandler.ObservedHistory)
+	api.Post("/observed/:patient_id/offline-mute", requireAuth, requireActiveSession, linkHandler.SetObservedOfflineMute)
 
 	// Alarm kenari (§8.6).
 	api.Post("/canary", requireAuth, canaryHandler.Ingest)

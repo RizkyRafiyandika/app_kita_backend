@@ -24,6 +24,8 @@ func (NotificationOutbox) TableName() string { return "notification_outbox" }
 const (
 	NotifNoReport              = StatusNoReport
 	NotifLateReport            = "LATE_REPORT"
+	NotifDoseDue               = "dose_due"
+	NotifDoseDismiss           = "dose_dismiss"
 	NotifSyncRequest           = "sync_request"
 	NotifDeviceTransferRequest = "device_transfer_request"
 	NotifSessionRevoked        = "session_revoked"

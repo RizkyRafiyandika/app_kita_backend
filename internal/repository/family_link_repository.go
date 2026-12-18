@@ -26,6 +26,10 @@ type FamilyLinkRepository interface {
 	// EnqueueOutbox menulis notifikasi dalam transaksi yang sama dengan perubahan relasi.
 	EnqueueOutbox(ctx context.Context, item *model.NotificationOutbox) error
 	FindActiveObserverIDs(ctx context.Context, patientID string) ([]string, error)
+	FindActiveObservers(ctx context.Context, patientID string) ([]model.ActiveObserver, error)
+	// SetMutedWhileOffline mengatur apakah pengulangan pengingat saat HP Patient offline dibisukan
+	// untuk relasi Observer ini (otomatis di-reset ke false saat Patient kembali sync).
+	SetMutedWhileOffline(ctx context.Context, linkID string, muted bool) error
 	InsertAudit(ctx context.Context, a *model.PermissionAudit) error
 	// CancelPendingProposalsByLink membatalkan proposal pending milik link saat revoke (§12.6,
 	// §14.8), dalam transaksi yang sama supaya tak ada proposal lolos setelah hak dicabut.
@@ -132,6 +136,22 @@ func (r *familyLinkRepository) FindActiveObserverIDs(ctx context.Context, patien
 		Where("patient_id = ? AND status = ? AND observer_id IS NOT NULL", patientID, model.LinkActive).
 		Pluck("observer_id", &ids).Error
 	return ids, err
+}
+
+func (r *familyLinkRepository) FindActiveObservers(ctx context.Context, patientID string) ([]model.ActiveObserver, error) {
+	var rows []model.ActiveObserver
+	err := r.db.WithContext(ctx).
+		Model(&model.FamilyLink{}).
+		Select("id, observer_id, permission_level, muted_while_offline").
+		Where("patient_id = ? AND status = ? AND observer_id IS NOT NULL", patientID, model.LinkActive).
+		Scan(&rows).Error
+	return rows, err
+}
+
+func (r *familyLinkRepository) SetMutedWhileOffline(ctx context.Context, linkID string, muted bool) error {
+	return r.db.WithContext(ctx).Model(&model.FamilyLink{}).
+		Where("id = ?", linkID).
+		Update("muted_while_offline", muted).Error
 }
 
 func (r *familyLinkRepository) CancelPendingProposalsByLink(ctx context.Context, linkID string, now time.Time) error {

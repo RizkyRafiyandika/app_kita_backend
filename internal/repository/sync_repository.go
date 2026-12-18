@@ -2,6 +2,7 @@ package repository
 
 import (
 	"app-kita/internal/model"
+	"app-kita/internal/notifier"
 	"context"
 	"errors"
 	"time"
@@ -39,11 +40,25 @@ type SyncInput struct {
 	ActiveItemIDs *[]string
 }
 
+// DismissedOccurrence menandakan dosis yang pengingat aktifnya di HP Observer harus segera
+// dihentikan (dering/overlay/notifikasi) karena Patient sudah menandai atau menunda.
+type DismissedOccurrence struct {
+	OccurrenceID string
+	Reason       string
+}
+
 type SyncResult struct {
 	Accepted int
 	// Rejected berisi id item/occurrence yang tidak ditulis: client_rev basi (§14.9), id milik
 	// patient lain, atau id yang sudah dipakai untuk slot jadwal lain.
 	Rejected []string
+	// EnqueuedOutbox adalah jumlah baris `dose_due` yang langsung ditulis di dalam transaksi sync.
+	EnqueuedOutbox int
+	// Dismissed adalah daftar occurrence yang perlu dikirimkan `dose_dismiss` senyap ke Observer.
+	Dismissed []DismissedOccurrence
+	// OfflineMuteReset bernilai true jika sync ini otomatis mereset minimal satu relasi Observer
+	// yang sebelumnya membisukan pengulangan saat HP Patient offline (Gaya A).
+	OfflineMuteReset bool
 }
 
 type syncRepository struct {
@@ -97,14 +112,31 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 			return err
 		}
 
+		type scheduleAdjust struct {
+			occID       string
+			itemID      string
+			remindCount int
+			snoozed     bool
+			snoozeUntil *time.Time
+			closedAt    time.Time
+		}
+		var (
+			immediateDueIDs []string
+			adjustments     []scheduleAdjust
+		)
+
 		for i := range in.Occurrences {
 			occ := &in.Occurrences[i]
 			occ.PatientID = in.PatientID // paksa juga
 			occ.OriginDevice = in.DeviceID
+			if occ.Outcome != model.OutcomeSnoozed {
+				occ.SnoozedUntil = nil
+			}
 
 			// Id yang sudah dipakai patient lain, atau dipakai untuk slot lain, ditolak per baris.
 			// Tanpa cek ini, upsert berikutnya menabrak primary key dan membatalkan seluruh batch.
-			if ex, ok := existing[occ.ID]; ok && !sameSlot(ex, occ) {
+			prev, hadPrev := existing[occ.ID]
+			if hadPrev && !sameSlot(prev, occ) {
 				result.Rejected = append(result.Rejected, occ.ID)
 				continue
 			}
@@ -113,11 +145,97 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 			if err != nil {
 				return err
 			}
-			if accepted {
-				result.Accepted++
-				existing[occ.ID] = *occ
-			} else {
+			if !accepted {
 				result.Rejected = append(result.Rejected, occ.ID)
+				continue
+			}
+			result.Accepted++
+
+			closedAt := occ.DueAt.Add(time.Duration(occ.WindowMin) * time.Minute)
+			nextSnapshot := *occ
+			nextSnapshot.ObserverRemindCount = prev.ObserverRemindCount
+			nextSnapshot.ObserverNextRemindAt = prev.ObserverNextRemindAt
+
+			switch {
+			case occ.Outcome == model.OutcomeTaken || occ.Outcome == model.OutcomeSkipped || !occ.NotifyObserver:
+				if hadPrev && prev.ObserverNextRemindAt != nil {
+					if err := occRepo.UpdateObserverNextRemindAt(ctx, occ.ID, nil); err != nil {
+						return err
+					}
+					nextSnapshot.ObserverNextRemindAt = nil
+				}
+				if hadPrev && prev.ObserverRemindCount > 0 {
+					reason := "taken"
+					if occ.Outcome == model.OutcomeSkipped {
+						reason = "skipped"
+					} else if !occ.NotifyObserver {
+						reason = "muted"
+					}
+					result.Dismissed = append(result.Dismissed, DismissedOccurrence{
+						OccurrenceID: occ.ID,
+						Reason:       reason,
+					})
+				}
+
+			case occ.Outcome == model.OutcomeSnoozed:
+				adjustments = append(adjustments, scheduleAdjust{
+					occID:       occ.ID,
+					itemID:      occ.ItemID,
+					remindCount: prev.ObserverRemindCount,
+					snoozed:     true,
+					snoozeUntil: occ.SnoozedUntil,
+					closedAt:    closedAt,
+				})
+				if hadPrev && prev.ObserverRemindCount > 0 &&
+					(prev.Outcome != model.OutcomeSnoozed || !sameTimePtr(prev.SnoozedUntil, occ.SnoozedUntil)) {
+					result.Dismissed = append(result.Dismissed, DismissedOccurrence{
+						OccurrenceID: occ.ID,
+						Reason:       "snoozed",
+					})
+				}
+
+			case occ.Outcome == model.OutcomeNone && occ.NotifyObserver:
+				if in.Now.Before(closedAt) && !occ.DueAt.After(in.Now.Add(time.Minute)) {
+					switch {
+					case prev.ObserverRemindCount == 0 && occ.DeliveryState == model.DeliveryShown:
+						immediateDueIDs = append(immediateDueIDs, occ.ID)
+					case hadPrev && prev.Outcome == model.OutcomeSnoozed &&
+						prev.ObserverNextRemindAt != nil && !in.Now.Add(time.Minute).Before(*prev.ObserverNextRemindAt):
+						immediateDueIDs = append(immediateDueIDs, occ.ID)
+					case hadPrev && (prev.Outcome == model.OutcomeTaken || prev.Outcome == model.OutcomeSkipped || !prev.NotifyObserver):
+						adjustments = append(adjustments, scheduleAdjust{
+							occID:       occ.ID,
+							itemID:      occ.ItemID,
+							remindCount: prev.ObserverRemindCount,
+							snoozed:     false,
+							closedAt:    closedAt,
+						})
+					}
+				}
+			}
+			existing[occ.ID] = nextSnapshot
+		}
+
+		if len(adjustments) > 0 {
+			itemIDs := make([]string, 0, len(adjustments))
+			for _, a := range adjustments {
+				itemIDs = append(itemIDs, a.itemID)
+			}
+			prioByItem, err := loadItemPriorities(ctx, tx, in.PatientID, itemIDs)
+			if err != nil {
+				return err
+			}
+			for _, a := range adjustments {
+				prio := prioByItem[a.itemID]
+				var nextAt *time.Time
+				if a.snoozed {
+					nextAt = notifier.SnoozedRemindAt(prio, a.remindCount, a.snoozeUntil, in.Now, a.closedAt)
+				} else {
+					nextAt = notifier.NextDueRemindAt(prio, a.remindCount, in.Now, a.closedAt)
+				}
+				if err := occRepo.UpdateObserverNextRemindAt(ctx, a.occID, nextAt); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -154,6 +272,25 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 				"last_sync_at":  in.Now,
 			}).Error; err != nil {
 			return err
+		}
+
+		// Gaya A: begitu HP aktif Patient kembali mengirim sync (termasuk heartbeat), otomatis
+		// aktifkan lagi pengulangan pengingat bagi Observer yang sempat membisukan saat offline.
+		resetRes := tx.Model(&model.FamilyLink{}).
+			Where("patient_id = ? AND status = ? AND muted_while_offline = true", in.PatientID, model.LinkActive).
+			Update("muted_while_offline", false)
+		if resetRes.Error != nil {
+			return resetRes.Error
+		}
+		result.OfflineMuteReset = resetRes.RowsAffected > 0
+
+		// Jalankan SETELAH horizon_until diperbarui agar sync pertama user baru langsung lolos cek horizon.
+		if len(immediateDueIDs) > 0 {
+			n, err := DispatchDueRemindersByIDs(ctx, tx, immediateDueIDs, in.Now)
+			if err != nil {
+				return err
+			}
+			result.EnqueuedOutbox += n
 		}
 
 		return tx.Model(&model.Device{}).Where("id = ?", in.DeviceID).
@@ -202,4 +339,33 @@ func sameSlot(existing model.Occurrence, incoming *model.Occurrence) bool {
 	return existing.PatientID == incoming.PatientID &&
 		existing.ItemID == incoming.ItemID &&
 		existing.DueAt.Sub(incoming.DueAt).Abs() < time.Microsecond
+}
+
+func sameTimePtr(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Sub(*b).Abs() < time.Second
+}
+
+func loadItemPriorities(ctx context.Context, tx *gorm.DB, patientID string, itemIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(itemIDs))
+	var rows []struct {
+		ID       string `gorm:"column:id"`
+		Priority string `gorm:"column:priority"`
+	}
+	if err := tx.WithContext(ctx).
+		Table("shared_items").
+		Select("id, COALESCE(priority, 'NORMAL') AS priority").
+		Where("patient_id = ? AND id IN ?", patientID, itemIDs).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Priority
+	}
+	return out, nil
 }

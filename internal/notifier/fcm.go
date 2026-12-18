@@ -3,6 +3,7 @@ package notifier
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"firebase.google.com/go/v4/messaging"
 )
@@ -54,6 +55,15 @@ func buildMessage(token string, msg Message) *messaging.Message {
 			out[DataKeyBody] = msg.Body
 		}
 		m.Data = out
+	}
+	if occID := strings.TrimSpace(msg.Data[DataKeyOccurrenceID]); occID != "" {
+		// Pesan terbaru untuk dosis yang sama (mis. dose_dismiss menimpa dose_due, atau
+		// LATE_REPORT menimpa NO_REPORT) langsung menggantikan pesan lama di server FCM saat HP offline.
+		m.Android.CollapseKey = "occ:" + occID
+	} else if msg.Data["type"] == "observed_sync" {
+		if pid := strings.TrimSpace(msg.Data["patient_id"]); pid != "" {
+			m.Android.CollapseKey = "sync:" + pid
+		}
 	}
 	if msg.TTL > 0 {
 		ttl := msg.TTL

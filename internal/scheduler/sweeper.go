@@ -18,9 +18,13 @@ import (
 const (
 	contactLostThreshold = 12 * time.Hour
 
-	sweepBatch       = 500
-	alertMaxAge      = 24 * time.Hour
-	syncRequestGrace = 10 * time.Minute
+	sweepBatch         = 500
+	alertMaxAge        = 24 * time.Hour
+	syncRequestGrace   = 10 * time.Minute
+	doseAlertTTL       = 24 * time.Hour
+	contactLostTTL     = 12 * time.Hour
+	controlUpcomingTTL = 24 * time.Hour
+	controlReferralTTL = 7 * 24 * time.Hour
 )
 
 type Sweeper struct {
@@ -72,6 +76,13 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 			}
 			return err
 		}
+
+		// --- Bagian 0: pengingat dosis aktif (NORMAL 1x, IMPORTANT maks 6x/10m, URGENT maks 12x/5m) ---
+		dueCount, err := repository.DispatchDueReminders(ctx, tx, now, sweepBatch)
+		if err != nil {
+			return err
+		}
+		enqueued += dueCount
 
 		candidates, err := occRepo.ClaimOverdue(ctx, now, sweepBatch)
 		if err != nil {
@@ -207,6 +218,9 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if enqueued > 0 {
+		notifier.WakeOutbox()
+	}
 	return enqueued, nil
 }
 
@@ -268,9 +282,10 @@ func buildOverdueItem(ctx context.Context, c *model.SweepCandidate, observerID s
 		// dedupe per (occurrence, observer, jenis) -- §14.10.
 		DedupeKey: c.ID + ":" + observerID + ":" + c.Status,
 		Payload: model.NotifPayload{
-			Title: msg.Title,
-			Body:  msg.Body,
-			Data:  alertData(c, c.Status),
+			Title:      msg.Title,
+			Body:       msg.Body,
+			Data:       alertData(c, c.Status),
+			TTLSeconds: int(doseAlertTTL / time.Second),
 		},
 	}
 }
@@ -313,9 +328,10 @@ func buildNoReportItem(ctx context.Context, c *model.SweepCandidate, observerID 
 		TargetUserID: observerID,
 		DedupeKey:    c.ID + ":" + observerID + ":" + model.NotifNoReport,
 		Payload: model.NotifPayload{
-			Title: msg.Title,
-			Body:  msg.Body,
-			Data:  data,
+			Title:      msg.Title,
+			Body:       msg.Body,
+			Data:       data,
+			TTLSeconds: int(doseAlertTTL / time.Second),
 		},
 	}
 }
@@ -345,9 +361,10 @@ func buildLateReportItem(ctx context.Context, c *model.SweepCandidate, observerI
 		TargetUserID: observerID,
 		DedupeKey:    c.ID + ":" + observerID + ":" + model.NotifLateReport,
 		Payload: model.NotifPayload{
-			Title: msg.Title,
-			Body:  msg.Body,
-			Data:  data,
+			Title:      msg.Title,
+			Body:       msg.Body,
+			Data:       data,
+			TTLSeconds: int(doseAlertTTL / time.Second),
 		},
 	}
 }
@@ -372,6 +389,7 @@ func buildContactLostItem(ctx context.Context, dev *model.Device, patientName, o
 				notifier.DataKeyChannel:  model.AndroidChannelFamilyAlert,
 				notifier.DataKeyRoute:    notifier.RouteObserved(dev.UserID),
 			},
+			TTLSeconds: int(contactLostTTL / time.Second),
 		},
 	}
 }
@@ -506,6 +524,7 @@ func sweepControlVisits(
 						notifier.DataKeyRoute:    notifier.RouteObserved(c.PatientID),
 						notifier.DataKeyPriority: model.PriorityNormal,
 					}),
+					TTLSeconds: int(controlUpcomingTTL / time.Second),
 				},
 			}
 			if err := enqueue(item); err != nil {
@@ -552,6 +571,7 @@ func sweepControlVisits(
 						notifier.DataKeyRoute:    notifier.RouteObserved(c.PatientID),
 						notifier.DataKeyPriority: model.PriorityImportant,
 					}),
+					TTLSeconds: int(controlReferralTTL / time.Second),
 				},
 			}
 			if err := enqueue(item); err != nil {

@@ -45,12 +45,21 @@ type FamilyLink struct {
 	Status          string     `gorm:"not null" json:"status"`
 	ExpiresAt       *time.Time `json:"expires_at"`
 	CreatedAt       time.Time  `gorm:"not null;default:now()" json:"created_at"`
-	ActivatedAt     *time.Time `json:"activated_at"`
-	RevokedAt       *time.Time `json:"revoked_at"`
-	LastViewedAt    *time.Time `json:"last_viewed_at"`
+	ActivatedAt       *time.Time `json:"activated_at"`
+	RevokedAt         *time.Time `json:"revoked_at"`
+	LastViewedAt      *time.Time `json:"last_viewed_at"`
+	MutedWhileOffline bool       `gorm:"not null;default:false" json:"muted_while_offline"`
 }
 
 func (FamilyLink) TableName() string { return "family_links" }
+
+// ActiveObserver adalah proyeksi ringkas relasi aktif untuk mengirim push per level izin.
+type ActiveObserver struct {
+	LinkID            string `gorm:"column:id"`
+	ObserverID        string `gorm:"column:observer_id"`
+	PermissionLevel   string `gorm:"column:permission_level"`
+	MutedWhileOffline bool   `gorm:"column:muted_while_offline"`
+}
 
 type PermissionAudit struct {
 	ID        string  `gorm:"type:uuid;primaryKey" json:"id"`

@@ -76,6 +76,9 @@ func (s *stubObserved) Overview(_ context.Context, _ string) (*service.FamilyOve
 func (s *stubObserved) MarkAlertsRead(context.Context, string) (time.Time, error) {
 	return time.Now().UTC(), nil
 }
+func (s *stubObserved) SetOfflineMute(_ context.Context, _, _ string, muted bool) (bool, error) {
+	return muted, nil
+}
 
 func TestCachedObservedService_CacheAsideAndInvalidation(t *testing.T) {
 	ctx := context.Background()

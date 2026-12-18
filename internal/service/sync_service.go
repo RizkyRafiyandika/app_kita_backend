@@ -85,9 +85,12 @@ func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req 
 	}
 
 	if s.links != nil {
-		s.notifyAndInvalidateObservers(ctx, patientID, result.Accepted > 0)
+		s.notifyAndInvalidateObservers(ctx, patientID, result)
 	} else {
 		cache.InvalidateFamilyPatient(ctx, patientID)
+		if result.EnqueuedOutbox > 0 {
+			notifier.WakeOutbox()
+		}
 	}
 
 	rejected := result.Rejected
@@ -97,37 +100,59 @@ func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req 
 	return model.SyncResponse{Accepted: result.Accepted, Rejected: rejected}, nil
 }
 
-func (s *syncService) notifyAndInvalidateObservers(ctx context.Context, patientID string, sendPush bool) {
+func (s *syncService) notifyAndInvalidateObservers(ctx context.Context, patientID string, result repository.SyncResult) {
 	observerIDs, err := s.links.FindActiveObserverIDs(ctx, patientID)
 	if err != nil {
 		slog.Warn("sync notifyAndInvalidateObservers gagal baca observer", "patient_id", patientID, "err", err)
 		cache.InvalidateFamilyPatient(ctx, patientID)
+		if result.EnqueuedOutbox > 0 {
+			notifier.WakeOutbox()
+		}
 		return
 	}
 	// Selalu invalidasi cache keluarga & riwayat patient (termasuk heartbeat karena last_sync_at berubah).
 	cache.InvalidateFamilyPatient(ctx, patientID, observerIDs...)
-	if !sendPush || len(observerIDs) == 0 {
+	enqueued := result.EnqueuedOutbox > 0
+	if len(observerIDs) == 0 {
+		if enqueued {
+			notifier.WakeOutbox()
+		}
 		return
 	}
-	enqueued := false
-	for _, obsID := range observerIDs {
-		if err := s.links.EnqueueOutbox(ctx, &model.NotificationOutbox{
-			ID:           newID(),
-			TargetUserID: obsID,
-			DedupeKey:    "obs_sync:" + obsID + ":" + patientID + ":" + newID(),
-			Payload: model.NotifPayload{
-				Data: map[string]string{
-					"type":       "observed_sync",
-					"patient_id": patientID,
-					"refresh":    "observed_today",
-				},
-				TTLSeconds: 120,
-			},
-		}); err != nil {
-			slog.Warn("sync notifyActiveObservers gagal enqueue", "observer_id", obsID, "err", err)
-			continue
+
+	for _, d := range result.Dismissed {
+		for _, obsID := range observerIDs {
+			item := notifier.BuildDoseDismissItem(patientID, d.OccurrenceID, obsID, d.Reason)
+			if err := s.links.EnqueueOutbox(ctx, item); err != nil {
+				slog.Warn("sync notifyAndInvalidateObservers gagal enqueue dismiss", "observer_id", obsID, "err", err)
+				continue
+			}
+			enqueued = true
 		}
-		enqueued = true
+	}
+
+	// `dose_due` dan `dose_dismiss` sudah membawa refresh=observed_today; kirim `observed_sync`
+	// hanya jika sync membawa perubahan lain (atau mereset mute offline) tanpa push dosis aktif/dismiss.
+	if (result.Accepted > 0 || result.OfflineMuteReset) && result.EnqueuedOutbox == 0 && len(result.Dismissed) == 0 {
+		for _, obsID := range observerIDs {
+			if err := s.links.EnqueueOutbox(ctx, &model.NotificationOutbox{
+				ID:           newID(),
+				TargetUserID: obsID,
+				DedupeKey:    "obs_sync:" + obsID + ":" + patientID + ":" + newID(),
+				Payload: model.NotifPayload{
+					Data: map[string]string{
+						"type":       "observed_sync",
+						"patient_id": patientID,
+						"refresh":    "observed_today",
+					},
+					TTLSeconds: 120,
+				},
+			}); err != nil {
+				slog.Warn("sync notifyActiveObservers gagal enqueue", "observer_id", obsID, "err", err)
+				continue
+			}
+			enqueued = true
+		}
 	}
 	if enqueued {
 		notifier.WakeOutbox()

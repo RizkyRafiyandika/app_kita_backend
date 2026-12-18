@@ -100,7 +100,7 @@ func TestStore_DBOverridesFallbackAndCaches(t *testing.T) {
 // mengubah teks yang diterima pengguna.
 func TestFallback_MatchesMigrationSeed(t *testing.T) {
 	var sql string
-	for _, f := range []string{"00021_create_notification_templates.sql", "00024_create_device_transfers.sql", "00031_control_visits.sql"} {
+	for _, f := range []string{"00021_create_notification_templates.sql", "00024_create_device_transfers.sql", "00031_control_visits.sql", "00033_observer_due_reminders.sql", "00034_observer_offline_mute.sql"} {
 		raw, err := os.ReadFile("../../migrations/" + f)
 		if err != nil {
 			t.Fatalf("baca migrasi: %v", err)
@@ -160,14 +160,16 @@ func TestFallback_MatchesMigrationSeed(t *testing.T) {
 	for _, m := range upd.FindAllStringSubmatch(upSQL, -1) {
 		checkMeta(m[6], m[1], m[2], m[3], m[4], m[5])
 	}
-	ctrlSQL, err := os.ReadFile("../../migrations/00031_control_visits.sql")
-	if err != nil {
-		t.Fatalf("baca migrasi 00031: %v", err)
-	}
-	ctrlUp := strings.Split(string(ctrlSQL), "-- +goose Down")[0]
 	insMeta := regexp.MustCompile(`\('([a-z_.]+)', '(?:push|local)', '(?:patient|observer)',\s*'(?:[^']|'')*',\s*'(?:[^']|'')*',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)',\s*(NULL|'[^']*')\)`)
-	for _, m := range insMeta.FindAllStringSubmatch(ctrlUp, -1) {
-		checkMeta(m[1], m[2], m[3], m[4], m[5], m[6])
+	for _, f := range []string{"00031_control_visits.sql", "00033_observer_due_reminders.sql", "00034_observer_offline_mute.sql"} {
+		extraSQL, err := os.ReadFile("../../migrations/" + f)
+		if err != nil {
+			t.Fatalf("baca migrasi %s: %v", f, err)
+		}
+		extraUp := strings.Split(string(extraSQL), "-- +goose Down")[0]
+		for _, m := range insMeta.FindAllStringSubmatch(extraUp, -1) {
+			checkMeta(m[1], m[2], m[3], m[4], m[5], m[6])
+		}
 	}
 	if len(dialogSeeded) == 0 {
 		t.Fatal("tidak ada metadata dialog yang terbaca dari migrasi")

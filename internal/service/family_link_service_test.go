@@ -125,6 +125,28 @@ func (f *fakeLinkRepo) FindActiveObserverIDs(ctx context.Context, patientID stri
 	return ids, nil
 }
 
+func (f *fakeLinkRepo) FindActiveObservers(ctx context.Context, patientID string) ([]model.ActiveObserver, error) {
+	var rows []model.ActiveObserver
+	for _, l := range f.links {
+		if l.PatientID == patientID && l.Status == model.LinkActive && l.ObserverID != nil {
+			rows = append(rows, model.ActiveObserver{
+				LinkID:            l.ID,
+				ObserverID:        *l.ObserverID,
+				PermissionLevel:   l.PermissionLevel,
+				MutedWhileOffline: l.MutedWhileOffline,
+			})
+		}
+	}
+	return rows, nil
+}
+
+func (f *fakeLinkRepo) SetMutedWhileOffline(ctx context.Context, linkID string, muted bool) error {
+	if l, ok := f.links[linkID]; ok {
+		l.MutedWhileOffline = muted
+	}
+	return nil
+}
+
 func (f *fakeLinkRepo) CancelPendingProposalsByLink(ctx context.Context, linkID string, now time.Time) error {
 	f.cancelled = append(f.cancelled, linkID)
 	return nil

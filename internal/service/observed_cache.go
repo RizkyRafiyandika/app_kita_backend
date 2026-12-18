@@ -67,3 +67,11 @@ func (c *cachedObservedService) MarkAlertsRead(ctx context.Context, userID strin
 	}
 	return at, err
 }
+
+func (c *cachedObservedService) SetOfflineMute(ctx context.Context, observerID, patientID string, muted bool) (bool, error) {
+	res, err := c.base.SetOfflineMute(ctx, observerID, patientID, muted)
+	if err == nil {
+		c.store.BumpVersion(ctx, cache.FamilyUserVersionKey(observerID))
+	}
+	return res, err
+}

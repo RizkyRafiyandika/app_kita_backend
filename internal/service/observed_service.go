@@ -36,12 +36,14 @@ const (
 // ObservedItem: satu dosis di layar Observer. item_id dan public_label hanya untuk VIEW_FULL ke
 // atas (§12.3); View Basic hanya melihat jam dan status.
 type ObservedItem struct {
-	OccurrenceID string    `json:"occurrence_id"`
-	DueAt        time.Time `json:"due_at"`
-	LocalLabel   string    `json:"local_label"`
-	Status       string    `json:"status"`
-	ItemID       string    `json:"item_id,omitempty"`
-	PublicLabel  *string   `json:"public_label,omitempty"`
+	OccurrenceID string     `json:"occurrence_id"`
+	DueAt        time.Time  `json:"due_at"`
+	LocalLabel   string     `json:"local_label"`
+	Status       string     `json:"status"`
+	Priority     string     `json:"priority,omitempty"`
+	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
+	ItemID       string     `json:"item_id,omitempty"`
+	PublicLabel  *string    `json:"public_label,omitempty"`
 }
 
 // ObservedContact: bahan untuk menjelaskan layar kosong (P3, §9.4, §12.7). Layar Observer tidak
@@ -82,9 +84,10 @@ type ObservedToday struct {
 	DateSource      string                               `json:"date_source"`
 	Crypto          *model.ObservedCryptoBundle          `json:"crypto,omitempty"`
 	ItemSecrets     map[string]model.EncryptedItemSecret `json:"item_secrets,omitempty"`
-	Items           []ObservedItem                       `json:"items"`
-	ControlVisits   []ObservedControlVisit               `json:"control_visits,omitempty"`
-	Contact         ObservedContact                      `json:"contact"`
+	Items             []ObservedItem                       `json:"items"`
+	ControlVisits     []ObservedControlVisit               `json:"control_visits,omitempty"`
+	Contact           ObservedContact                      `json:"contact"`
+	MutedWhileOffline bool                                 `json:"muted_while_offline,omitempty"`
 }
 
 type StatusCounts struct {
@@ -189,6 +192,8 @@ type ObservedService interface {
 	Overview(ctx context.Context, userID string) (*FamilyOverview, error)
 	// MarkAlertsRead mencatat bahwa pengguna sudah membaca notifikasi lonceng sampai saat ini.
 	MarkAlertsRead(ctx context.Context, userID string) (time.Time, error)
+	// SetOfflineMute mengatur apakah Observer membisukan pengulangan pengingat saat HP Patient offline.
+	SetOfflineMute(ctx context.Context, observerID, patientID string, muted bool) (bool, error)
 }
 
 type observedService struct {
@@ -346,6 +351,7 @@ func (s *observedService) Today(ctx context.Context, observerID, patientID, date
 		LinkID: outLinkID, PatientID: patientID, PermissionLevel: link.PermissionLevel,
 		Date: day, DateSource: source, Crypto: cryptoBundle, ItemSecrets: itemSecrets,
 		Items: items, ControlVisits: controls, Contact: contact,
+		MutedWhileOffline: link.MutedWhileOffline,
 	}, nil
 }
 
@@ -539,6 +545,17 @@ func (s *observedService) MarkAlertsRead(ctx context.Context, userID string) (ti
 	return now, nil
 }
 
+func (s *observedService) SetOfflineMute(ctx context.Context, observerID, patientID string, muted bool) (bool, error) {
+	link, err := s.authorize(ctx, observerID, patientID)
+	if err != nil {
+		return false, err
+	}
+	if err := s.links.SetMutedWhileOffline(ctx, link.ID, muted); err != nil {
+		return false, err
+	}
+	return muted, nil
+}
+
 func todayNeedsCheck(t *ObservedToday) bool {
 	if t == nil {
 		return false
@@ -652,7 +669,14 @@ func (s *observedService) contact(ctx context.Context, patientID string, now tim
 }
 
 func toItem(r model.ObservedOccurrence, full bool) ObservedItem {
-	item := ObservedItem{OccurrenceID: r.ID, DueAt: r.DueAt, LocalLabel: r.LocalLabel, Status: r.Status}
+	item := ObservedItem{
+		OccurrenceID: r.ID,
+		DueAt:        r.DueAt,
+		LocalLabel:   r.LocalLabel,
+		Status:       r.Status,
+		Priority:     r.Priority,
+		SnoozedUntil: r.SnoozedUntil,
+	}
 	if full {
 		item.ItemID = r.ItemID
 		item.PublicLabel = r.PublicLabel
