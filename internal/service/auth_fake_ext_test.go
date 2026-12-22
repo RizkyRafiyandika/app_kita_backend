@@ -167,3 +167,26 @@ func (f *fakeAuthRepo) DeleteTransferPackagesBefore(_ context.Context, before ti
 	}
 	return n, nil
 }
+
+func (f *fakeAuthRepo) DeleteExpiredRefreshTokensBefore(_ context.Context, before time.Time) (int64, error) {
+	var n int64
+	for k, rt := range f.refresh {
+		if rt.ExpiresAt.Before(before) {
+			delete(f.refresh, k)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeAuthRepo) DeleteResolvedTransfersBefore(_ context.Context, before time.Time) (int64, error) {
+	var n int64
+	for id, t := range f.transfers {
+		if t.Status != model.TransferPending && t.ResolvedAt != nil && t.ResolvedAt.Before(before) {
+			delete(f.transfers, id)
+			delete(f.packages, id)
+			n++
+		}
+	}
+	return n, nil
+}

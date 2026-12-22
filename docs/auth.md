@@ -1030,20 +1030,19 @@ cek sesi di route sensitif.
 
 ---
 
-## 8. Belum dikerjakan
+## 8. Belum dikerjakan *(diperbarui 2026-12-18)*
 
 | Item | Catatan |
 |---|---|
 | Rotasi key otomatis | verifier sudah mendukung banyak key; tambah config untuk memuat key lama saat rotasi |
 | Endpoint introspeksi internal | agar service lain bisa mengecek sesi untuk aksi sensitif |
-| Bersihkan `refresh_tokens` kedaluwarsa | makin penting: dengan TTL 15 menit, refresh 4× lebih sering |
-| Connection pool DB | `SetMaxOpenConns` / `SetMaxIdleConns` belum diatur |
 | Batasi bcrypt bersamaan | cegah DoS CPU lewat login massal |
-| `TrustProxy` | storage limiter bersama sudah ada (Redis lewat `REDIS_HOST`). Yang tersisa: di balik reverse proxy, `c.IP()` membaca IP proxy, jadi semua klien berbagi satu jatah per IP |
-| Bersihkan `device_transfers` lama | baris selesai tidak pernah dihapus; kecil, tapi bisa ikut purge berkala |
 | Data obat saat HP lama tidak menjawab | pindah lewat Izinkan membawa data terenkripsi (§1.11); persetujuan otomatis 24 jam tidak membawa apa pun, tinggal cadangan Auto Backup di HP |
 | Webhook status email | `email_messages` sudah menyimpan id pesan Resend; tinggal endpoint webhook bertanda tangan untuk delivered/bounced/complained, dan berhenti mengirim ke alamat yang bounce |
 | Domain pengirim email | sebelum domain diverifikasi di Resend (SPF/DKIM/DMARC), `onboarding@resend.dev` hanya bisa mengirim ke email pemilik akun Resend |
+| `TrustProxy` non-loopback | `TrustProxy` sudah aktif untuk loopback (`cmd/api/main.go`); bila deploy di balik reverse proxy/LB non-loopback, sesuaikan daftar `Proxies` di `TrustProxyConfig` |
+
+*(Sudah selesai: connection pool DB `SetMaxOpenConns(25)` / `SetMaxIdleConns(10)` di `internal/config/db.go`, serta janitor berkala `purge_expired_refresh_tokens` (>24 jam setelah kedaluwarsa) dan `purge_resolved_device_transfers` (>30 hari setelah selesai) di `cmd/api/main.go`.)*
 
 ---
 

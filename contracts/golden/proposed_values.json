@@ -1,0 +1,11 @@
+{
+  "SCHEDULE_TIMES": {
+    "times": ["07:00", "19:00"]
+  },
+  "DOSAGE_NOTE": {
+    "dosage_note": "1 tablet sesudah makan"
+  },
+  "STOCK_COUNT": {
+    "stock_count": 30
+  }
+}

@@ -401,6 +401,10 @@ func (s *observedService) History(ctx context.Context, observerID, patientID str
 	}
 	var totals StatusCounts
 	for _, r := range rows {
+		// PRD §8.5: obat terarsip tidak masuk hitungan kepatuhan periode berjalan.
+		if !r.ItemActive {
+			continue
+		}
 		day := byDate[r.LocalDate.String()]
 		if day == nil {
 			continue

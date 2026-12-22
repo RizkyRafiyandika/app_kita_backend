@@ -1,0 +1,57 @@
+{
+  "link_id": "0191a3b4-0000-7000-8000-000000000021",
+  "patient_id": "0191a3b4-0000-7000-8000-000000000002",
+  "permission_level": "VIEW_FULL",
+  "date": "2026-10-01",
+  "date_source": "inferred",
+  "crypto": {
+    "key_algo": "tink_hpke_x25519_ed25519_v1",
+    "patient_has_keys": true,
+    "patient_ed25519_public_key": "cHViLWVkMjU1MTk=",
+    "wrapped_keys": {
+      "1": {
+        "sender_device_id": "0191a3b4-0000-7000-8000-000000000004",
+        "sender_ed25519_public_key": "cHViLWVkMjU1MTk=",
+        "wrapped_fdk": "d3JhcHBlZC1mZGs=",
+        "wrapped_fdk_sig": "c2lnLWZkaw=="
+      }
+    }
+  },
+  "item_secrets": {
+    "0191a3b4-0000-7000-8000-000000000001": {
+      "key_version": 1,
+      "encrypted_payload": "Y2lwaGVyLWl0ZW0="
+    }
+  },
+  "items": [
+    {
+      "occurrence_id": "0191a3b4-0000-7000-8000-000000000003",
+      "due_at": "2026-10-01T00:00:00Z",
+      "local_label": "07:00",
+      "status": "PENDING",
+      "priority": "IMPORTANT",
+      "snoozed_until": "2026-10-01T00:10:00Z",
+      "item_id": "0191a3b4-0000-7000-8000-000000000001",
+      "public_label": "Obat Tekanan Darah"
+    }
+  ],
+  "control_visits": [
+    {
+      "id": "0191a3b4-0000-7000-8000-000000000010",
+      "public_label": "Kontrol Poli Jantung",
+      "status": "SCHEDULED",
+      "scheduled_at": "2026-10-10T02:00:00Z",
+      "scheduled_local_date": "2026-10-10",
+      "scheduled_local_label": "09:00",
+      "need_help_booking": false
+    }
+  ],
+  "contact": {
+    "state": "OK",
+    "last_seen_at": "2026-10-01T00:00:00Z",
+    "last_sync_at": "2026-10-01T00:00:00Z",
+    "horizon_until": "2026-10-15T00:00:00Z",
+    "schedule_covers_date": true
+  },
+  "muted_while_offline": true
+}

@@ -332,4 +332,4 @@ bisa dijangkau.
 | Tidak ada kolom medis (P4, §5.3) | ✅ |
 | Endpoint sync < 500 ms p95 untuk 100 occurrence (§15) | ? belum diukur; upsert per baris dalam satu transaksi |
 
-**Belum dikerjakan:** pengukuran performa batch dan berkas golden untuk `SyncRequest`/`SyncResponse`.
+**Belum dikerjakan:** pengukuran performa batch. *(Berkas golden untuk `SyncRequest`, `SyncResponse`, `ControlVisit`, `ObservedToday`, `ObservedHistory`, `CreateProposalRequest`, dan `proposed_values` sudah ditambahkan di `contracts/golden/`.)*

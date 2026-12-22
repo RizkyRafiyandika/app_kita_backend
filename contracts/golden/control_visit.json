@@ -1,0 +1,17 @@
+{
+  "id": "0191a3b4-0000-7000-8000-000000000010",
+  "public_label": "Kontrol Poli Jantung",
+  "status": "SCHEDULED",
+  "target_date": "2026-10-10",
+  "ticket_open_at": "2026-10-08T23:00:00Z",
+  "ticket_open_label": "06:00",
+  "scheduled_at": "2026-10-10T02:00:00Z",
+  "scheduled_local_date": "2026-10-10",
+  "scheduled_local_label": "09:00",
+  "referral_expires_date": "2026-12-01",
+  "notify_observer": true,
+  "need_help_booking": true,
+  "client_rev": 2,
+  "key_version": 1,
+  "encrypted_payload": "Y2lwaGVyLWNvbnRyb2w="
+}

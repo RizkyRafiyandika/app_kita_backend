@@ -39,6 +39,7 @@ type AuthRepository interface {
 	FindRefreshTokenForUpdate(ctx context.Context, hash string) (*model.RefreshToken, error)
 	MarkRefreshTokenUsed(ctx context.Context, id string, now time.Time) error
 	FindUnusedChild(ctx context.Context, parentID string) (*model.RefreshToken, error)
+	DeleteExpiredRefreshTokensBefore(ctx context.Context, before time.Time) (int64, error)
 
 	CreateTransfer(ctx context.Context, t *model.DeviceTransfer) error
 	FindTransferForUpdate(ctx context.Context, id string) (*model.DeviceTransfer, error)
@@ -52,6 +53,7 @@ type AuthRepository interface {
 	HasTransferPackage(ctx context.Context, transferID string) (bool, error)
 	DeleteTransferPackage(ctx context.Context, transferID string) error
 	DeleteTransferPackagesBefore(ctx context.Context, before time.Time) (int64, error)
+	DeleteResolvedTransfersBefore(ctx context.Context, before time.Time) (int64, error)
 	EnqueueOutbox(ctx context.Context, item *model.NotificationOutbox) error
 
 	// Kode OTP email (auth_email_repository.go).
@@ -348,6 +350,19 @@ func (r *authRepository) DeleteTransferPackage(ctx context.Context, transferID s
 
 func (r *authRepository) DeleteTransferPackagesBefore(ctx context.Context, before time.Time) (int64, error) {
 	res := r.db.WithContext(ctx).Where("created_at < ?", before).Delete(&model.DeviceTransferPackage{})
+	return res.RowsAffected, res.Error
+}
+
+func (r *authRepository) DeleteExpiredRefreshTokensBefore(ctx context.Context, before time.Time) (int64, error) {
+	// FK parent_id memakai ON DELETE SET NULL, jadi penghapusan token lama aman untuk rantai rotasi.
+	res := r.db.WithContext(ctx).Where("expires_at < ?", before).Delete(&model.RefreshToken{})
+	return res.RowsAffected, res.Error
+}
+
+func (r *authRepository) DeleteResolvedTransfersBefore(ctx context.Context, before time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).
+		Where("status <> ? AND resolved_at IS NOT NULL AND resolved_at < ?", model.TransferPending, before).
+		Delete(&model.DeviceTransfer{})
 	return res.RowsAffected, res.Error
 }
 

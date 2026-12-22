@@ -266,7 +266,8 @@ func (r *occurrenceRepository) FindForObserver(ctx context.Context, patientID, f
 			reported_status(o.outcome, o.delivery_state, o.due_at, o.window_min, u.last_sync_at) AS status,
 			s.public_label,
 			COALESCE(s.priority, 'NORMAL') AS priority,
-			CASE WHEN o.outcome = 'SNOOZED' THEN o.snoozed_until ELSE NULL END AS snoozed_until`).
+			CASE WHEN o.outcome = 'SNOOZED' THEN o.snoozed_until ELSE NULL END AS snoozed_until,
+			COALESCE(s.is_active, true) AS item_active`).
 		Joins("JOIN users u ON u.id = o.patient_id").
 		Joins("LEFT JOIN shared_items s ON s.id = o.item_id AND s.patient_id = o.patient_id").
 		Where("o.patient_id = ? AND o.local_date BETWEEN ? AND ? AND o.notify_observer", patientID, from, to).

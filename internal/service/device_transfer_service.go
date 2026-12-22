@@ -52,6 +52,8 @@ const (
 	maxTransferPackage = 2 << 20
 	// transferPackageRetention: titipan yang tidak pernah diambil HP tujuan dihapus janitor.
 	transferPackageRetention = 7 * 24 * time.Hour
+	// resolvedTransferRetention: riwayat device_transfers selesai/ditolak/batal dihapus setelah 30 hari.
+	resolvedTransferRetention = 30 * 24 * time.Hour
 
 	// Amplop paket dari app (TransferCrypto.seal): "AKT2" | panjang kunci pengirim (uint16 big-
 	// endian) | kunci publik pengirim | IV 12 byte | ciphertext + tag GCM 16 byte. AKT2 = kunci ikut
@@ -94,6 +96,8 @@ type DeviceTransferService interface {
 	AckPackage(ctx context.Context, p authn.Principal, id string) error
 	// PurgeExpiredPackages: dijalankan janitor; hapus titipan lebih tua dari 7 hari.
 	PurgeExpiredPackages(ctx context.Context) (int, error)
+	// PurgeResolvedTransfers: dijalankan janitor; hapus riwayat transfer selesai > 30 hari.
+	PurgeResolvedTransfers(ctx context.Context) (int, error)
 }
 
 type deviceTransferService struct {
@@ -295,6 +299,11 @@ func (s *deviceTransferService) AckPackage(ctx context.Context, p authn.Principa
 
 func (s *deviceTransferService) PurgeExpiredPackages(ctx context.Context) (int, error) {
 	n, err := s.repo.DeleteTransferPackagesBefore(ctx, s.cfg.Now().Add(-transferPackageRetention))
+	return int(n), err
+}
+
+func (s *deviceTransferService) PurgeResolvedTransfers(ctx context.Context) (int, error) {
+	n, err := s.repo.DeleteResolvedTransfersBefore(ctx, s.cfg.Now().Add(-resolvedTransferRetention))
 	return int(n), err
 }
 

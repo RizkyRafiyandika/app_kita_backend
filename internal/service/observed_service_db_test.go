@@ -326,8 +326,40 @@ func TestObservedDB_OverviewAndMarkAlertsRead(t *testing.T) {
 	if err != nil || readAt.IsZero() {
 		t.Fatalf("MarkAlertsRead: %v %v", readAt, err)
 	}
-	ov2, err := f.svc.Overview(ctx, f.observer)
-	if err != nil || ov2.AlertsReadAt == nil {
+	if ov2, err := f.svc.Overview(ctx, f.observer); err != nil || ov2.AlertsReadAt == nil {
 		t.Fatalf("setelah MarkAlertsRead, alerts_read_at harus terisi: %+v err=%v", ov2, err)
+	}
+}
+
+// PRD §8.5: obat terarsip (shared_items.is_active = false) tidak masuk adherence riwayat berjalan.
+func TestObservedDB_History_ExcludesArchivedItems(t *testing.T) {
+	ctx := context.Background()
+	f := newObservedFixture(t, model.LevelViewFull)
+
+	archivedItem := uuid.NewString()
+	if err := f.tx.Exec(`INSERT INTO shared_items (id, patient_id, public_label, is_active, updated_at) VALUES (?, ?, 'Obat lama', false, now())`,
+		archivedItem, f.patient).Error; err != nil {
+		t.Fatalf("seed archived item: %v", err)
+	}
+
+	yesterdayNoon, _ := time.Parse("2006-01-02 15:04", f.yesterdayLocal+" 12:00")
+	base := yesterdayNoon.Add(-localShift)
+
+	seedLocalOcc(t, f.tx, f.patient, f.device, f.item, base, model.OutcomeTaken, model.DeliveryShown, true)
+	// Obat arsip yang missed tidak boleh menurunkan adherence atau memutus streak.
+	seedLocalOcc(t, f.tx, f.patient, f.device, archivedItem, base.Add(-time.Hour), model.OutcomeNone, model.DeliveryShown, true)
+
+	got, err := f.svc.History(ctx, f.observer, f.patient, 7)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	if got.Totals.Taken != 1 || got.Totals.Missed != 0 {
+		t.Fatalf("obat arsip harus keluar dari Totals, dapat %+v", got.Totals)
+	}
+	if got.Adherence == nil || *got.Adherence != 1 || got.StreakDays != 1 {
+		t.Fatalf("adherence mau 1 & streak 1, dapat adh=%v streak=%d", got.Adherence, got.StreakDays)
+	}
+	if len(got.Days[5].Items) != 1 || got.Days[5].Items[0].ItemID != f.item {
+		t.Fatalf("rincian hari kemarin hanya boleh memuat obat aktif, dapat %+v", got.Days[5].Items)
 	}
 }

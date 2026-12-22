@@ -14,7 +14,9 @@ import (
 )
 
 func setupTestDB(t *testing.T) *gorm.DB {
-	return testdb.Open(t)
+	// Bungkus dalam transaksi agar baris test tidak bocor ke paket lain yang berjalan paralel
+	// melawan database_app_kita_test (mencegah flake FOR UPDATE SKIP LOCKED).
+	return testdb.Tx(t, testdb.Open(t))
 }
 
 // seedUser membuat user yang HP-nya baru saja sync (last_sync_at = now): data dosis yang sudah

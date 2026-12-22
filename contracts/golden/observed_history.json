@@ -1,0 +1,50 @@
+{
+  "patient_id": "0191a3b4-0000-7000-8000-000000000002",
+  "permission_level": "VIEW_BASIC",
+  "from": "2026-09-30",
+  "to": "2026-10-01",
+  "totals": {
+    "taken": 2,
+    "skipped": 0,
+    "missed": 1,
+    "unreminded": 0,
+    "no_report": 0,
+    "pending": 1
+  },
+  "adherence": 0.6667,
+  "adherence_percent": 66,
+  "streak_days": 0,
+  "days": [
+    {
+      "date": "2026-09-30",
+      "counts": {
+        "taken": 1,
+        "skipped": 0,
+        "missed": 1,
+        "unreminded": 0,
+        "no_report": 0,
+        "pending": 0
+      },
+      "adherence": 0.5
+    },
+    {
+      "date": "2026-10-01",
+      "counts": {
+        "taken": 1,
+        "skipped": 0,
+        "missed": 0,
+        "unreminded": 0,
+        "no_report": 0,
+        "pending": 1
+      },
+      "adherence": 1
+    }
+  ],
+  "contact": {
+    "state": "OK",
+    "last_seen_at": "2026-10-01T00:00:00Z",
+    "last_sync_at": "2026-10-01T00:00:00Z",
+    "horizon_until": "2026-10-15T00:00:00Z",
+    "schedule_covers_date": true
+  }
+}

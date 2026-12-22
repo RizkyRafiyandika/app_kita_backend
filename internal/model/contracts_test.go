@@ -28,18 +28,33 @@ func TestContracts_SharedItem(t *testing.T) {
 }
 
 func TestContracts_Occurrence(t *testing.T) {
-	golden := readGolden(t, "occurrence.json")
+	assertRoundTrip[model.Occurrence](t, "occurrence.json")
+}
 
-	var occ model.Occurrence
-	if err := json.Unmarshal(golden, &occ); err != nil {
-		t.Fatalf("golden gagal di-unmarshal ke model.Occurrence: %v", err)
+func TestContracts_ControlVisit(t *testing.T) {
+	assertRoundTrip[model.ControlVisit](t, "control_visit.json")
+}
+
+func TestContracts_SyncRequestAndResponse(t *testing.T) {
+	assertRoundTrip[model.SyncRequest](t, "sync_request.json")
+	assertRoundTrip[model.SyncResponse](t, "sync_response.json")
+}
+
+func TestContracts_CreateProposalRequest(t *testing.T) {
+	assertRoundTrip[model.CreateProposalRequest](t, "create_proposal_request.json")
+}
+
+func assertRoundTrip[T any](t *testing.T, name string) {
+	t.Helper()
+	golden := readGolden(t, name)
+	var v T
+	if err := json.Unmarshal(golden, &v); err != nil {
+		t.Fatalf("golden %s gagal di-unmarshal ke %T: %v", name, v, err)
 	}
-
-	roundTrip, err := json.Marshal(occ)
+	roundTrip, err := json.Marshal(v)
 	if err != nil {
-		t.Fatalf("marshal ulang: %v", err)
+		t.Fatalf("marshal ulang %s: %v", name, err)
 	}
-
 	assertJSONEqual(t, golden, roundTrip)
 }
 

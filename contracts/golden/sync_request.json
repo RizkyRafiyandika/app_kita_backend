@@ -1,0 +1,48 @@
+{
+  "horizon_until": "2026-10-15T00:00:00Z",
+  "items": [
+    {
+      "id": "0191a3b4-0000-7000-8000-000000000001",
+      "patient_id": "0191a3b4-0000-7000-8000-000000000002",
+      "public_label": "Obat Tekanan Darah",
+      "is_active": true,
+      "priority": "IMPORTANT",
+      "key_version": 1,
+      "encrypted_payload": "Y2lwaGVyLWl0ZW0=",
+      "updated_at": "2026-10-01T09:00:00Z"
+    }
+  ],
+  "occurrences": [
+    {
+      "id": "0191a3b4-0000-7000-8000-000000000003",
+      "patient_id": "0191a3b4-0000-7000-8000-000000000002",
+      "item_id": "0191a3b4-0000-7000-8000-000000000001",
+      "due_at": "2026-10-01T00:00:00Z",
+      "window_min": 120,
+      "local_label": "07:00",
+      "local_date": "2026-10-01",
+      "delivery_state": "SHOWN",
+      "fired_at": "2026-10-01T00:01:00Z",
+      "outcome": "SNOOZED",
+      "acted_at": "2026-10-01T00:02:00Z",
+      "snoozed_until": "2026-10-01T00:12:00Z",
+      "notify_observer": true,
+      "origin_device": "0191a3b4-0000-7000-8000-000000000004",
+      "client_rev": 2
+    }
+  ],
+  "control_visits": [
+    {
+      "id": "0191a3b4-0000-7000-8000-000000000010",
+      "public_label": "Kontrol Poli Jantung",
+      "status": "WAITING_TICKET",
+      "target_date": "2026-10-10",
+      "notify_observer": true,
+      "need_help_booking": false,
+      "client_rev": 1
+    }
+  ],
+  "active_item_ids": [
+    "0191a3b4-0000-7000-8000-000000000001"
+  ]
+}

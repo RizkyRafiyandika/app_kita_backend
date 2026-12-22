@@ -75,6 +75,7 @@ type ObservedOccurrence struct {
 	PublicLabel  *string    `gorm:"column:public_label"`
 	Priority     string     `gorm:"column:priority"`
 	SnoozedUntil *time.Time `gorm:"column:snoozed_until"`
+	ItemActive   bool       `gorm:"column:item_active"`
 }
 
 // DueReminderCandidate: occurrence aktif (dalam jendela dosis) yang siap dikirimkan pengingatnya

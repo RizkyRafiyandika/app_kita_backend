@@ -134,22 +134,37 @@ diterapkan** (migrasi 00019): sweeper hanya menyimpulkan dari data segar, memint
 FCM, dan mengabarkan "belum ada kabar" lalu kabar susulan kalau HP tidak menjawab. Lihat §4 dan
 [notification.md §1.3](notification.md#13-data-segar-minta-sync-kabar-susulan-p2).
 
-Yang masih perlu ditulis di PRD sendiri: §9.4 mendapat bentuk diam tingkat dosis `NO_REPORT`, dan
-§17 diperjelas menjadi "kabar **pertama** ke keluarga < 15 menit; MISSED yang pasti boleh
-menyusul".
+~~Teks PRD §9.4 & §17 belum diperbarui.~~ **Disinkronkan 2026-12-18** di
+[PRD-v2.md](../../docs/PRD-v2.md) (§9.4 Empat Bentuk Diam + `NO_REPORT`/`LATE_REPORT` + wording
+offline `dose_due`, dan §17 metrik delay kabar pertama < 15 menit).
 
-### 5.2 Sisa pekerjaan backend (di luar temuan audit)
+### 5.2 Sisa pekerjaan backend *(diperbarui 2026-12-18, skema v34)*
 
-- Adherence di riwayat belum mengecualikan obat yang diarsipkan (§8.5).
-- Daftar `GET /observed` belum memuat status ringkas "2/3 hari ini" (§12.7); klien memanggil
-  `/today` per orang.
-- Berkas `contracts/golden/` untuk kontrak baru (respons Observer, `proposed_value`, `SyncRequest`)
-  belum ada (§13.2 butir 4).
-- Pekerjaan auth di [auth.md §8](auth.md#8-belum-dikerjakan): rotasi key, introspeksi, bersihkan
-  `refresh_tokens` kedaluwarsa, `TrustProxy`, dan lain-lain.
-- Koleksi Postman belum memuat endpoint baru.
+- ~~Adherence di riwayat belum mengecualikan obat yang diarsipkan (§8.5).~~ **Selesai 2026-12-18:**
+  `ObservedService.History` melewati `shared_items.is_active = false` (selaras `OccurrenceDao.observeDaySummaries` di Android).
+- ~~Daftar `GET /observed` belum memuat status ringkas "2/3 hari ini" (§12.7).~~ **Selesai:**
+  digantikan oleh `GET /api/v1/family/overview` yang mengembalikan `observers`, `observed`,
+  `observed_today`, `summary`, dan `alerts_read_at` dalam 1 request HTTP.
+- ~~Berkas `contracts/golden/` untuk kontrak baru belum ada (§13.2 butir 4).~~ **Selesai 2026-12-18:**
+  `sync_request.json`, `sync_response.json`, `control_visit.json`, `observed_today.json`,
+  `observed_history.json`, `create_proposal_request.json`, dan `proposed_values.json` ditambahkan
+  dan diverifikasi oleh `model/contracts_test.go` serta `service/contracts_test.go`.
+- ~~Isolasi test sweeper (`TestSweeper_*`).~~ **Selesai 2026-12-18:** `setupTestDB` memakai
+  `testdb.Tx` agar tidak berbenturan dengan paket test paralel di `database_app_kita_test`.
+- Pekerjaan hardening auth/email di [auth.md §8](auth.md#8-belum-dikerjakan): rotasi key multi-key,
+  introspeksi internal, batas konkurensi `bcrypt`, webhook status email Resend, dan verifikasi
+  domain pengirim. *(Connection pool, `TrustProxy` loopback, serta janitor `refresh_tokens` &
+  `device_transfers` sudah selesai.)*
+- Koleksi Postman belum memuat endpoint terbaru (email OTP, transfer, control visits, E2EE,
+  `/family/overview`, `/observed/:patient_id/offline-mute`).
 
-### 5.3 Kewajiban baru untuk klien Android
+> **Catatan perkembangan pasca-audit awal (migrasi `00020–00034`):** ditambahkan username, template
+> notifikasi + metadata dialog, prioritas item, device transfer terenkripsi, email OTP, `alerts_read_at`,
+> jadwal kontrol dokter (`control_visits`), Family E2EE (Ed25519 + X25519 HPKE), pengingat aktif
+> `dose_due` berbasis urgensi + `CollapseKey`/TTL, serta wording offline jujur + auto-reset
+> `muted_while_offline`.
+
+### 5.3 Kewajiban klien Android *(seluruh item di bawah sudah terintegrasi di `app_kita`)*
 
 | Kewajiban | Dokumen |
 |---|---|

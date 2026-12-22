@@ -86,16 +86,22 @@ func main() {
 	outboxBroadcaster := cache.NewOutboxBroadcaster(rdb, worker.Wake)
 	notifier.SetOutboxWake(outboxBroadcaster.Wake)
 
+	authRepo := repository.NewAuthRepository(db)
 	manageSvc := service.NewManageService(repository.NewManageRepository(db), repository.NewFamilyLinkRepository(db))
-	transferSvc := service.NewDeviceTransferService(repository.NewAuthRepository(db), service.DeviceTransferConfig{})
+	transferSvc := service.NewDeviceTransferService(authRepo, service.DeviceTransferConfig{})
 	janitor := scheduler.NewJanitor(
 		scheduler.JanitorJob{Name: "expire_proposals", Run: manageSvc.ExpireOverdue},
 		scheduler.JanitorJob{Name: "purge_deleted_accounts",
 			Run: service.NewAccountService(repository.NewAccountRepository(db)).PurgeDeleted},
 		scheduler.JanitorJob{Name: "auto_approve_device_transfers", Run: transferSvc.AutoApproveDue},
 		scheduler.JanitorJob{Name: "purge_device_transfer_packages", Run: transferSvc.PurgeExpiredPackages},
+		scheduler.JanitorJob{Name: "purge_resolved_device_transfers", Run: transferSvc.PurgeResolvedTransfers},
+		scheduler.JanitorJob{Name: "purge_expired_refresh_tokens", Run: func(ctx context.Context) (int, error) {
+			n, err := authRepo.DeleteExpiredRefreshTokensBefore(ctx, time.Now().UTC().Add(-24*time.Hour))
+			return int(n), err
+		}},
 		scheduler.JanitorJob{Name: "purge_email_otps",
-			Run: service.NewEmailService(repository.NewAuthRepository(db), mail, service.EmailConfig{}).PurgeExpiredOTPs},
+			Run: service.NewEmailService(authRepo, mail, service.EmailConfig{}).PurgeExpiredOTPs},
 	).WithLocker(locker, "lock:scheduler:janitor", 4*time.Minute)
 
 	// Pantau seluruh background worker dengan WaitGroup agar selesai rapi saat graceful shutdown.
