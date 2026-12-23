@@ -1,6 +1,53 @@
-.PHONY: run build test tidy vet lint db-up db-down stop-all monitoring-up monitoring-down docker-build docker-api-up docker-api-down jwt-key migrate-up migrate-down migrate-status migrate-redo
+.PHONY: help dev dev-down run build test tidy vet lint \
+	db-up db-down pgadmin-up pgadmin-down stop-all \
+	monitoring-up monitoring-down docker-build docker-api-up docker-api-down \
+	jwt-key migrate-up migrate-down migrate-status migrate-redo \
+	prod-deploy prod-status prod-logs prod-backup prod-db-tunnel prod-rl-reset
 
 APP := bin/app-kita
+
+# Konfigurasi VPS Production (bisa di-override lewat env: PROD_HOST=... make prod-deploy)
+PROD_HOST ?= azureuser@appkita-api.indonesiacentral.cloudapp.azure.com
+PROD_KEY  ?= $(HOME)/.ssh/key-appkita-azure.pem
+PROD_URL  ?= https://appkita-api.indonesiacentral.cloudapp.azure.com
+SSH_PROD  := ssh -i "$(PROD_KEY)" -o ServerAliveInterval=30 "$(PROD_HOST)"
+
+help:
+	@echo "=== LOCAL DEV (MacBook — DB & Redis lokal) ==="
+	@echo "  make dev             Nyalakan Postgres+Redis lokal, migrate, lalu jalankan API :8080"
+	@echo "  make dev-down        Pause semua container lokal (hemat baterai, data aman)"
+	@echo "  make run             Jalankan Go API lokal saja (DB dianggap sudah nyala)"
+	@echo "  make test / vet      Jalankan test & go vet sebelum commit"
+	@echo "  make monitoring-up   Nyalakan Grafana (:3000) + Prometheus + Loki lokal"
+	@echo "  make pgadmin-up      Nyalakan khusus pgAdmin lokal (:5050) tanpa Postgres lokal"
+	@echo "  make pgadmin-down    Matikan pgAdmin lokal"
+	@echo ""
+	@echo "=== PRODUCTION (Azure VPS Jakarta) ==="
+	@echo "  make prod-deploy     Pull image GHCR terbaru, migrate DB Azure, restart API, cek /readyz"
+	@echo "  make prod-status     Cek /readyz HTTPS, status container, dan RAM VPS Azure"
+	@echo "  make prod-logs       Pantau log live container api_app_kita di Azure"
+	@echo "  make prod-backup     Trigger backup Postgres Azure sekarang ke /opt/appkita/backups/"
+	@echo "  make prod-db-tunnel  Buka SSH tunnel pgAdmin/DBeaver (localhost:5433 -> Azure :5432)"
+	@echo "  make prod-rl-reset   Reset semua key rate-limit (rl:*) di Redis Azure"
+
+# 1 perintah untuk mulai ngoding backend lokal: cek Docker -> start DB+Redis -> migrate -> run API.
+dev:
+	@docker info >/dev/null 2>&1 || { echo "ERROR: Docker Desktop belum nyala. Buka Docker Desktop dulu lalu ulangi 'make dev'."; exit 1; }
+	@docker compose up -d postgres redis
+	@printf "Menunggu Postgres lokal siap"
+	@until docker exec postgres_app_kita pg_isready -U postgres -d database_app_kita >/dev/null 2>&1; do printf "."; sleep 1; done; echo " OK"
+	@$(MAKE) --no-print-directory migrate-up
+	@LAN_IP=$$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo "localhost"); \
+	echo ""; \
+	echo "================================================================"; \
+	echo " MODE : LOCAL DEV (DB & Redis lokal MacBook — AMAN dari Azure)"; \
+	echo " API  : http://localhost:8080  |  LAN HP: http://$${LAN_IP}:8080/"; \
+	echo "================================================================"; \
+	echo ""
+	@$(MAKE) --no-print-directory run
+
+dev-down:
+	docker compose --profile api --profile monitoring stop
 
 run:
 	@mkdir -p logs; set -a; [ -f .env ] && . ./.env; set +a; LOG_FILE=$${LOG_FILE:-logs/api.log} go run ./cmd/api
@@ -25,6 +72,14 @@ db-up:
 
 db-down:
 	docker compose --profile api --profile monitoring down
+
+pgadmin-up:
+	@docker info >/dev/null 2>&1 || { echo "ERROR: Docker Desktop belum nyala."; exit 1; }
+	docker compose up -d --no-deps pgadmin
+	@echo "pgAdmin aktif di http://localhost:5050/browser/"
+
+pgadmin-down:
+	docker compose stop pgadmin
 
 stop-all:
 	docker compose --profile api --profile monitoring stop
@@ -58,3 +113,30 @@ migrate-status:
 
 migrate-redo:
 	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate redo
+
+# ==============================================================================
+# Operasional Production (Azure VPS Jakarta)
+# ==============================================================================
+prod-deploy:
+	@echo "==> Deploy image terbaru ke $(PROD_HOST)..."
+	$(SSH_PROD) "/opt/appkita/scripts/deploy.sh"
+
+prod-status:
+	@echo "==> Cek HTTPS readiness ($(PROD_URL)/readyz):"
+	@curl -fsS "$(PROD_URL)/readyz" && echo ""
+	@echo ""
+	@echo "==> Status container & RAM di Azure VPS:"
+	$(SSH_PROD) "docker compose -f /opt/appkita/docker-compose.prod.yml ps && echo '' && free -h"
+
+prod-logs:
+	$(SSH_PROD) "docker logs -f --tail 40 api_app_kita"
+
+prod-backup:
+	$(SSH_PROD) "/opt/appkita/scripts/backup-db.sh && ls -lh /opt/appkita/backups/"
+
+prod-db-tunnel:
+	@echo "Tunnel aktif: localhost:5433 -> Azure Postgres :5432 (Ctrl+C untuk menutup)"
+	ssh -i "$(PROD_KEY)" -o ServerAliveInterval=30 -N -L 5433:127.0.0.1:5432 "$(PROD_HOST)"
+
+prod-rl-reset:
+	$(SSH_PROD) 'R="docker exec redis_app_kita redis-cli"; $$R --scan --pattern "rl:*" | xargs -r $$R DEL'

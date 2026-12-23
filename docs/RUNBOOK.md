@@ -4,20 +4,18 @@ Dokumen ini memisahkan dengan jelas **kapan setiap perintah dijalankan**: mana u
 
 ---
 
-## A. Mode Dev Harian (Paling Ringan di Laptop)
+## A. Mode Dev Harian (1 Perintah di Laptop)
 
 Jalankan dari folder `app_kita_backend`:
 
 ```bash
-# 1. Nyalakan Postgres + Redis (skip kalau sudah menyala)
-make db-up
-
-# 2. Jalankan migrasi terbaru (hanya jika ada file migrations/*.sql baru)
-make migrate-up
-
-# 3. Jalankan backend Go (otomatis terhubung Postgres + Redis + log ke terminal & logs/api.log)
-make run
+# 1 perintah otomatis: cek Docker -> nyalakan Postgres+Redis lokal -> migrate -> jalankan API :8080
+make dev
 ```
+
+Terminal akan mencetak banner **`MODE : LOCAL DEV`** lengkap dengan alamat IP LAN MacBook untuk HP fisik.
+Jika ingin menjalankan satu per satu secara manual, `make db-up`, `make migrate-up`, dan `make run` tetap tersedia.
+Untuk melihat daftar lengkap semua shortcut (`dev` & `prod`), jalankan `make help`.
 
 Jika ingin mengetes dari HP fisik di luar jaringan lokal (pakai terminal terpisah):
 ```bash
@@ -120,17 +118,21 @@ Perintah testing dan build di bawah **TIDAK perlu kamu jalankan manual saat push
 
 ---
 
-## F. Checklist Deploy ke Cloud Production (VPS / Railway / Fly.io / Cloud Run)
+## F. Operasional Production Azure VPS (1 Perintah dari MacBook)
 
-Saat kamu sudah siap menaruh App Kita ke server cloud sungguhan:
-1. **Image Docker:** Ambil langsung image hasil CI dari `ghcr.io/<username>/<repo>:main` (atau tag rilis `v1.0.0`).
-2. **Environment Variables wajib diubah dari dev:**
-   - `DB_SSLMODE=require` (jika memakai Managed Postgres seperti Neon/Supabase/RDS).
-   - `ADMIN_API_KEY=<string acak panjang minimal 32 karakter>`.
-   - `ENABLE_DEBUG_ENDPOINTS=false` (jangan dinyalakan di production).
-   - `JWT_PRIVATE_KEY` dan `FIREBASE_CREDENTIALS` disuntikkan lewat Secret Manager platform (bukan file commit di repo).
-   - `LOG_FILE=` dibiarkan kosong agar log murni ke `stdout` (otomatis ditangkap platform cloud).
-3. **Health Check di Platform Cloud:** Arahkan readiness/health check ke `GET /readyz`.
-4. **Monitoring Gratis di Production:**
-   - Pasang **UptimeRobot / Better Stack (Free Tier)** untuk ping `https://api.domainkamu.com/readyz` tiap 5 menit + notif Telegram/Email jika down.
-   - Opsional: sambungkan **Grafana Cloud (Free Tier)** untuk scrape `/api/v1/admin/prometheus` dengan Bearer token `ADMIN_API_KEY`.
+Panduan setup awal lengkap ada di [deploy/AZURE_SETUP.md](../deploy/AZURE_SETUP.md). Untuk operasional harian setelah push ke `main` (dan GitHub Actions hijau):
+
+```bash
+make prod-deploy      # Pull image GHCR terbaru, jalankan migrasi DB Azure, restart API, cek /readyz
+make prod-status      # Cek /readyz HTTPS, status container, dan pemakaian RAM Azure
+make prod-logs        # Pantau log live container api_app_kita di Azure
+make prod-backup      # Trigger backup Postgres Azure sekarang (/opt/appkita/backups/)
+make prod-db-tunnel   # Buka SSH tunnel pgAdmin/DBeaver (localhost:5433 -> Azure :5432)
+make prod-rl-reset    # Reset semua key rate-limit (rl:*) di Redis Azure
+make pgadmin-up       # Nyalakan khusus pgAdmin lokal (:5050) tanpa Postgres lokal
+make pgadmin-down     # Matikan pgAdmin lokal
+```
+
+**Monitoring Gratis di Production:**
+- Pasang **UptimeRobot / Better Stack (Free Tier)** untuk ping `https://appkita-api.indonesiacentral.cloudapp.azure.com/readyz` tiap 5 menit + notif Telegram/Email jika down.
+- Tahap 2 (saat laptop server 24 GB aktif): sambungkan **Prometheus + Grafana** + cron `rsync` off-site backup lewat **Tailscale** (lihat [deploy/AZURE_SETUP.md](../deploy/AZURE_SETUP.md)).
