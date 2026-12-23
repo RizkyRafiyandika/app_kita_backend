@@ -20,6 +20,9 @@ go.work
 
 # Environment files
 .env
+deploy/.env
+deploy/secrets/
+deploy/backups/
 
 # Build output
 bin/

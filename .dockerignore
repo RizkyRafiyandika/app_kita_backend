@@ -10,6 +10,7 @@ serviceAccountKey.json
 .git
 .gitignore
 bin/
+deploy/
 logs/
 docs/
 postman/

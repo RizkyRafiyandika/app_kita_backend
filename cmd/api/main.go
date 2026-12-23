@@ -47,7 +47,7 @@ func main() {
 		WriteTimeout:     30 * time.Second,
 		IdleTimeout:      60 * time.Second,
 		TrustProxy:       true,
-		TrustProxyConfig: fiber.TrustProxyConfig{Loopback: true},
+		TrustProxyConfig: fiber.TrustProxyConfig{Loopback: true, Private: true},
 		ProxyHeader:      config.ProxyHeader(),
 	})
 

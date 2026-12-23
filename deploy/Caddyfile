@@ -1,0 +1,18 @@
+# Domain dibaca otomatis dari variabel DOMAIN di file .env
+# Contoh: appkita-api.southeastasia.cloudapp.azure.com atau api.domainkamu.my.id
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy api:8080 {
+		health_uri /healthz
+		health_interval 30s
+		health_timeout 5s
+	}
+}

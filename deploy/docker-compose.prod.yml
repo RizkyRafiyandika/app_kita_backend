@@ -1,0 +1,150 @@
+name: appkita
+
+# ==============================================================================
+# Production Docker Compose — Azure Standard_B1s (1 vCPU, 1 GB RAM)
+# Dirancang ringkas untuk VPS 1 GB RAM dan portabel untuk migrasi/pairing
+# ke laptop server 24 GB di masa depan (semua state ada di named volumes).
+#
+# Pemakaian di VPS (/opt/appkita):
+#   ./scripts/deploy.sh
+# ==============================================================================
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres_app_kita
+    restart: unless-stopped
+    mem_limit: 256m
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "work_mem=4MB"
+      - "-c"
+      - "effective_cache_size=256MB"
+      - "-c"
+      - "max_connections=50"
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+      TZ: UTC
+    ports:
+      # Hanya bind ke loopback VPS (akses pgAdmin dari laptop via SSH tunnel, TIDAK terbuka ke internet).
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - appkita_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis_app_kita
+    restart: unless-stopped
+    mem_limit: 128m
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "64mb"
+      - "--maxmemory-policy"
+      - "allkeys-lru"
+      - "--requirepass"
+      - "${REDIS_PASSWORD}"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    volumes:
+      - appkita_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+
+  migrate:
+    image: ${API_IMAGE:-ghcr.io/rizkyrafiyandika/app_kita_backend:main}
+    container_name: migrate_app_kita
+    env_file:
+      - .env
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+    entrypoint: ["/app/migrate", "up"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    logging: *default-logging
+
+  api:
+    image: ${API_IMAGE:-ghcr.io/rizkyrafiyandika/app_kita_backend:main}
+    container_name: api_app_kita
+    restart: unless-stopped
+    mem_limit: 256m
+    env_file:
+      - .env
+    environment:
+      PORT: "8080"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private.pem
+      FIREBASE_CREDENTIALS: /run/secrets/serviceAccountKey.json
+      # Kosongkan agar log murni ke stdout (dirotasi otomatis oleh Docker logging).
+      LOG_FILE: ""
+    ports:
+      # Hanya bind ke loopback VPS (untuk health check lokal & scrape Prometheus via Tailscale nanti).
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # Kredensial dipasang read-only saat runtime; pemilik file di host WAJIB UID 10001 (user appkita).
+      - ./secrets/jwt_private.pem:/run/secrets/jwt_private.pem:ro
+      - ./secrets/serviceAccountKey.json:/run/secrets/serviceAccountKey.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy_app_kita
+    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - appkita_caddy_data:/data
+      - appkita_caddy_config:/config
+    depends_on:
+      - api
+    logging: *default-logging
+
+volumes:
+  appkita_postgres_data:
+  appkita_redis_data:
+  appkita_caddy_data:
+  appkita_caddy_config:
