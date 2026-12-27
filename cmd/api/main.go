@@ -5,6 +5,7 @@ import (
 	// LoadLocation, tapi ini jaring pengaman kalau suatu saat dibutuhkan di container ramping.
 	_ "time/tzdata"
 
+	"app-kita/internal/buildinfo"
 	"app-kita/internal/cache"
 	"app-kita/internal/config"
 	"app-kita/internal/handler"
@@ -135,7 +136,13 @@ func main() {
 
 	listenErr := make(chan error, 1)
 	go func() {
-		slog.Info("server: mulai mendengarkan koneksi", "port", port)
+		bi := buildinfo.Current()
+		slog.Info("server: mulai mendengarkan koneksi",
+			"port", port,
+			"version", bi.Version,
+			"commit", bi.ShortCommit,
+			"built_at", bi.BuiltAt,
+		)
 		if err := app.Listen(":" + port); err != nil {
 			listenErr <- err
 		}

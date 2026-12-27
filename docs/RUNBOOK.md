@@ -118,21 +118,24 @@ Perintah testing dan build di bawah **TIDAK perlu kamu jalankan manual saat push
 
 ---
 
-## F. Operasional Production Azure VPS (1 Perintah dari MacBook)
+## F. Operasional Production Azure VPS (Rilis, Tracing & Rollback)
 
-Panduan setup awal lengkap ada di [deploy/AZURE_SETUP.md](../deploy/AZURE_SETUP.md). Untuk operasional harian setelah push ke `main` (dan GitHub Actions hijau):
+Panduan setup awal lengkap ada di [deploy/AZURE_SETUP.md](../deploy/AZURE_SETUP.md). Untuk rilis resmi setelah push ke `main` (dan GitHub Actions hijau):
 
 ```bash
-make prod-deploy      # Pull image GHCR terbaru, jalankan migrasi DB Azure, restart API, cek /readyz
-make prod-status      # Cek /readyz HTTPS, status container, dan pemakaian RAM Azure
-make prod-logs        # Pantau log live container api_app_kita di Azure
-make prod-backup      # Trigger backup Postgres Azure sekarang (/opt/appkita/backups/)
-make prod-db-tunnel   # Buka SSH tunnel pgAdmin/DBeaver (localhost:5433 -> Azure :5432)
-make prod-rl-reset    # Reset semua key rate-limit (rl:*) di Redis Azure
-make pgadmin-up       # Nyalakan khusus pgAdmin lokal (:5050) tanpa Postgres lokal
-make pgadmin-down     # Matikan pgAdmin lokal
+make release-plan              # Dry-run: lihat rencana versi, changelog, & migrasi SQL baru
+make release                   # Rilis resmi patch (v1.0.0 -> v1.0.1): Plan -> Approval -> Deploy sha -> Verify -> Git Tag
+make release BUMP=minor        # Rilis fitur baru (v1.0.1 -> v1.1.0)
+make prod-status               # Tracing live: bandingkan versi/commit Azure vs origin/main + RAM
+make prod-rollback TAG=v1.0.0  # Rollback cepat ke tag lama (tag Git tidak dihapus; rilis berikutnya tetap maju)
+make prod-logs                 # Pantau log live container api_app_kita di Azure
+make prod-backup               # Trigger backup Postgres Azure sekarang (/opt/appkita/backups/)
+make prod-db-tunnel            # Buka SSH tunnel pgAdmin/DBeaver (localhost:5433 -> Azure :5432)
+make prod-rl-reset             # Reset semua key rate-limit (rl:*) di Redis Azure
+make prod-sync-scripts         # Sinkronkan deploy/scripts/*.sh terbaru ke VPS tanpa menyentuh .env/secrets
+make pgadmin-up / pgadmin-down # Nyalakan/matikan khusus pgAdmin lokal (:5050)
 ```
 
 **Monitoring Gratis di Production:**
-- Pasang **UptimeRobot / Better Stack (Free Tier)** untuk ping `https://appkita-api.indonesiacentral.cloudapp.azure.com/readyz` tiap 5 menit + notif Telegram/Email jika down.
+- Pasang **UptimeRobot / Better Stack (Free Tier)** untuk ping `https://api.rafiyandika-dev.me/readyz` tiap 5 menit + notif Telegram/Email jika down.
 - Tahap 2 (saat laptop server 24 GB aktif): sambungkan **Prometheus + Grafana** + cron `rsync` off-site backup lewat **Tailscale** (lihat [deploy/AZURE_SETUP.md](../deploy/AZURE_SETUP.md)).

@@ -10,9 +10,16 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 
+# Metadata build yang disuntikkan otomatis oleh CI/Docker (--build-arg).
+ARG APP_VERSION=dev
+ARG GIT_COMMIT=unknown
+ARG BUILT_AT=unknown
+
 # Salin seluruh source code dan compile binary api + migrate tanpa CGO (statis & ringan).
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api \
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    -ldflags="-s -w -X app-kita/internal/buildinfo.Version=${APP_VERSION} -X app-kita/internal/buildinfo.Commit=${GIT_COMMIT} -X app-kita/internal/buildinfo.BuiltAt=${BUILT_AT}" \
+    -o /out/api ./cmd/api \
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
 
 # ==============================================================================

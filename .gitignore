@@ -22,6 +22,7 @@ go.work
 .env
 deploy/.env
 deploy/secrets/
+deploy/certs/
 deploy/backups/
 
 # Build output

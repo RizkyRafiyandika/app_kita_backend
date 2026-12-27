@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"app-kita/internal/buildinfo"
 	"app-kita/internal/cache"
 	"context"
 	"fmt"
@@ -303,6 +304,7 @@ func (h *HealthHandler) Runtime(c fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status": "success",
 		"data": fiber.Map{
+			"build":          buildinfo.Current(),
 			"uptime_seconds": int64(time.Since(h.startedAt).Seconds()),
 			"draining":       h.draining.Load(),
 			"cache": fiber.Map{
@@ -346,7 +348,13 @@ func (h *HealthHandler) Prometheus(c fiber.Ctx) error {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %s\n", name, help, name, mtype, name, value)
 	}
 
-	// Server lifecycle
+	// Build provenance & server lifecycle
+	bi := buildinfo.Current()
+	fmt.Fprintln(&b, "# HELP appkita_build_info Build version, commit SHA, and build timestamp.")
+	fmt.Fprintln(&b, "# TYPE appkita_build_info gauge")
+	fmt.Fprintf(&b, "appkita_build_info{version=%q,commit=%q,built_at=%q} 1\n",
+		bi.Version, bi.ShortCommit, bi.BuiltAt)
+
 	writeMetric("appkita_uptime_seconds", "gauge", "Server uptime in seconds.",
 		fmt.Sprintf("%d", int64(time.Since(h.startedAt).Seconds())))
 	writeMetric("appkita_draining", "gauge", "1 if server is shutting down (draining), else 0.",

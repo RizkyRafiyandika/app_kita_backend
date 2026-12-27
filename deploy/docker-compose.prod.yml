@@ -130,13 +130,14 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     environment:
-      DOMAIN: ${DOMAIN}
+      CF_DOMAIN: ${CF_DOMAIN:-api.rafiyandika-dev.me}
     ports:
-      - "80:80"
+      # Port 80 ditutup: HTTP->HTTPS redirect ditangani Cloudflare Edge (Always Use HTTPS).
       - "443:443"
       - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/etc/caddy/certs:ro
       - appkita_caddy_data:/data
       - appkita_caddy_config:/config
     depends_on:

@@ -2,17 +2,112 @@
 set -euo pipefail
 
 # ==============================================================================
-# Deploy / Update App Kita Backend (Zero-compile di VPS — pull image dari GHCR)
-# Pemakaian: ./scripts/deploy.sh
+# Deploy / Update App Kita Backend di VPS (Zero-compile — pull image dari GHCR)
+#
+# Fitur keamanan operasional:
+# - Concurrency lock (flock) agar dua deploy tidak pernah berjalan bersamaan.
+# - Mendukung pinning image immutable (--image), versi rilis (--version),
+#   auto-backup sebelum migrasi (--backup), dan verifikasi commit live (--expect-commit).
+# - Otomatis mengembalikan .env jika docker pull gagal (mis. image CI belum siap).
+#
+# Pemakaian:
+#   ./scripts/deploy.sh
+#   ./scripts/deploy.sh --image ghcr.io/...:sha-9be5675 --version v1.0.0 --backup --expect-commit 9be5675
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 COMPOSE_FILE="${APP_DIR}/docker-compose.prod.yml"
+LOCK_FILE="/tmp/appkita-deploy.lock"
+
+TARGET_IMAGE=""
+TARGET_VERSION=""
+DO_BACKUP=0
+EXPECT_COMMIT=""
+
+usage() {
+  cat <<'USAGE'
+Pemakaian: deploy.sh [opsi]
+  --image <ref>           Pin API_IMAGE di .env ke image tertentu (mis. ghcr.io/...:sha-abc1234)
+  --version <semver>      Set APP_VERSION di .env (mis. v1.0.1) untuk pelaporan /admin/runtime
+  --backup                Jalankan backup-db.sh sebelum migrasi & restart container
+  --expect-commit <sha7>  Verifikasi short_commit live di /api/v1/admin/runtime setelah deploy
+  -h, --help              Tampilkan bantuan ini
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --image)
+      TARGET_IMAGE="${2:?--image membutuhkan nilai}"
+      shift 2
+      ;;
+    --version)
+      TARGET_VERSION="${2:?--version membutuhkan nilai}"
+      shift 2
+      ;;
+    --backup)
+      DO_BACKUP=1
+      shift
+      ;;
+    --expect-commit)
+      EXPECT_COMMIT="${2:?--expect-commit membutuhkan nilai}"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Argumen tidak dikenal: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+# Cegah dua deploy berjalan bersamaan (menghindari balapan migrasi DB).
+if command -v flock >/dev/null 2>&1; then
+  exec 200>"${LOCK_FILE}"
+  if ! flock -n 200; then
+    echo "ERROR: Deploy lain sedang berjalan (${LOCK_FILE}). Tunggu selesai lalu coba lagi." >&2
+    exit 1
+  fi
+fi
+
+upsert_env() {
+  local key="$1"
+  local val="$2"
+  local file="${APP_DIR}/.env"
+  local tmp="${file}.tmp.$$"
+  if grep -q "^${key}=" "${file}"; then
+    awk -v k="${key}" -v v="${val}" 'BEGIN{FS="="} $1==k {print k "=" v; next} {print}' "${file}" > "${tmp}"
+  else
+    cat "${file}" > "${tmp}"
+    printf '\n%s=%s\n' "${key}" "${val}" >> "${tmp}"
+  fi
+  chmod 600 "${tmp}"
+  mv "${tmp}" "${file}"
+}
+
+ENV_BACKUP=""
+restore_env_on_pull_fail() {
+  if [ -n "${ENV_BACKUP}" ] && [ -f "${ENV_BACKUP}" ]; then
+    echo "WARN: Mengembalikan .env ke kondisi sebelum deploy..." >&2
+    mv "${ENV_BACKUP}" "${APP_DIR}/.env"
+    chmod 600 "${APP_DIR}/.env"
+  fi
+}
+
+cleanup_env_backup() {
+  if [ -n "${ENV_BACKUP}" ] && [ -f "${ENV_BACKUP}" ]; then
+    rm -f "${ENV_BACKUP}"
+  fi
+}
 
 cd "${APP_DIR}"
 
-echo "==> [1/5] Validasi file konfigurasi & kredensial..."
+echo "==> [1/6] Validasi file konfigurasi & kredensial..."
 for required in ".env" "Caddyfile" "secrets/jwt_private.pem" "secrets/serviceAccountKey.json"; do
   if [ ! -f "${APP_DIR}/${required}" ]; then
     echo "ERROR: File wajib tidak ditemukan: ${APP_DIR}/${required}" >&2
@@ -35,16 +130,42 @@ for secret in "secrets/jwt_private.pem" "secrets/serviceAccountKey.json"; do
   fi
 done
 
-echo "==> [2/5] Pull image terbaru dari GHCR..."
-docker compose -f "${COMPOSE_FILE}" pull
+# Simpan salinan .env sebelum diubah agar bisa dikembalikan otomatis jika pull gagal.
+if [ -n "${TARGET_IMAGE}" ] || [ -n "${TARGET_VERSION}" ]; then
+  ENV_BACKUP="${APP_DIR}/.env.predeploy.$$"
+  cp -p "${APP_DIR}/.env" "${ENV_BACKUP}"
+  if [ -n "${TARGET_IMAGE}" ]; then
+    echo "    Pin API_IMAGE=${TARGET_IMAGE}"
+    upsert_env "API_IMAGE" "${TARGET_IMAGE}"
+  fi
+  if [ -n "${TARGET_VERSION}" ]; then
+    echo "    Set APP_VERSION=${TARGET_VERSION}"
+    upsert_env "APP_VERSION" "${TARGET_VERSION}"
+  fi
+fi
 
-echo "==> [3/5] Jalankan migrasi & update container..."
-# Docker Compose otomatis menjalankan urutan: postgres & redis healthy -> migrate up -> api -> caddy.
+echo "==> [2/6] Pull image terbaru dari GHCR..."
+if ! docker compose -f "${COMPOSE_FILE}" pull; then
+  restore_env_on_pull_fail
+  echo "ERROR: Gagal pull image. Pastikan GitHub Actions CI sudah hijau dan tag image tersedia di GHCR." >&2
+  exit 1
+fi
+cleanup_env_backup
+
+if [ "${DO_BACKUP}" -eq 1 ]; then
+  echo "==> [3/6] Backup database sebelum migrasi/deploy..."
+  "${SCRIPT_DIR}/backup-db.sh"
+else
+  echo "==> [3/6] Backup pre-deploy dilewati (gunakan --backup untuk memaksa backup sebelum deploy)."
+fi
+
+echo "==> [4/6] Jalankan migrasi & update container..."
+# Urutan otomatis Docker Compose: postgres & redis healthy -> migrate up -> api -> caddy.
 docker compose -f "${COMPOSE_FILE}" up -d --remove-orphans
 
-echo "==> [4/5] Verifikasi readiness (/readyz)..."
+echo "==> [5/6] Verifikasi readiness (/readyz) & metadata build..."
 READY_OK=0
-for i in $(seq 1 20); do
+for _ in $(seq 1 20); do
   if curl -fsS "http://127.0.0.1:8080/readyz" >/tmp/appkita_readyz.json 2>/dev/null; then
     READY_OK=1
     break
@@ -61,7 +182,19 @@ fi
 echo "Readiness OK: $(cat /tmp/appkita_readyz.json)"
 rm -f /tmp/appkita_readyz.json
 
-echo "==> [5/5] Bersihkan image lama (jaga disk 64 GB tetap lega)..."
+if [ -n "${EXPECT_COMMIT}" ]; then
+  ADMIN_KEY="$(grep '^ADMIN_API_KEY=' "${APP_DIR}/.env" | cut -d= -f2- | tr -d '"' | tr -d "'")"
+  RUNTIME_JSON="$(curl -fsS -H "X-Admin-Key: ${ADMIN_KEY}" "http://127.0.0.1:8080/api/v1/admin/runtime" || true)"
+  if echo "${RUNTIME_JSON}" | grep -q "\"short_commit\":\"${EXPECT_COMMIT}\""; then
+    echo "Build provenance OK: commit live cocok (${EXPECT_COMMIT})."
+  elif echo "${RUNTIME_JSON}" | grep -q "\"commit\":\"${EXPECT_COMMIT}"; then
+    echo "Build provenance OK: commit live cocok (${EXPECT_COMMIT})."
+  else
+    echo "WARN: Tidak dapat mencocokkan short_commit '${EXPECT_COMMIT}' di /api/v1/admin/runtime (mungkin image lama sebelum buildinfo)." >&2
+  fi
+fi
+
+echo "==> [6/6] Bersihkan image lama (jaga disk 64 GB tetap lega)..."
 docker image prune -f >/dev/null
 
 echo ""

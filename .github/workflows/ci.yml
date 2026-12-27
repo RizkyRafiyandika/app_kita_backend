@@ -99,6 +99,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Siapkan metadata build (version, commit, timestamp UTC)
+        id: buildmeta
+        run: |
+          echo "app_version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "git_commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Ekstrak metadata & tag image
         id: meta
         uses: docker/metadata-action@v5
@@ -107,7 +114,7 @@ jobs:
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
-            type=sha,prefix=sha-
+            type=sha,prefix=sha-,format=short
 
       - name: Build Docker image (push hanya di main / tag v*)
         uses: docker/build-push-action@v6
@@ -117,5 +124,37 @@ jobs:
           push: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ steps.buildmeta.outputs.app_version }}
+            GIT_COMMIT=${{ steps.buildmeta.outputs.git_commit }}
+            BUILT_AT=${{ steps.buildmeta.outputs.built_at }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # ============================================================================
+  # Stage 3: GitHub Release otomatis saat tag rilis v* di-push
+  # ============================================================================
+  github-release:
+    name: Create GitHub Release
+    needs: docker
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout source (dengan tag untuk membaca catatan rilis)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Publikasikan GitHub Release dari annotated tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release $TAG sudah ada, dilewati."
+            exit 0
+          fi
+          gh release create "$TAG" --title "$TAG" --notes-from-tag --verify-tag

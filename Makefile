@@ -1,15 +1,15 @@
-.PHONY: help dev dev-down run build test tidy vet lint \
+.PHONY: help dev dev-down run build test test-scripts tidy vet lint \
 	db-up db-down pgadmin-up pgadmin-down stop-all \
 	monitoring-up monitoring-down docker-build docker-api-up docker-api-down \
 	jwt-key migrate-up migrate-down migrate-status migrate-redo \
-	prod-deploy prod-status prod-logs prod-backup prod-db-tunnel prod-rl-reset
+	release release-plan prod-deploy prod-rollback prod-status prod-logs prod-backup prod-db-tunnel prod-rl-reset prod-sync-scripts
 
 APP := bin/app-kita
 
-# Konfigurasi VPS Production (bisa di-override lewat env: PROD_HOST=... make prod-deploy)
+# Konfigurasi VPS Production (SSH tetap langsung ke host Azure karena Cloudflare hanya proxy HTTP/HTTPS)
 PROD_HOST ?= azureuser@appkita-api.indonesiacentral.cloudapp.azure.com
 PROD_KEY  ?= $(HOME)/.ssh/key-appkita-azure.pem
-PROD_URL  ?= https://appkita-api.indonesiacentral.cloudapp.azure.com
+PROD_URL  ?= https://api.rafiyandika-dev.me
 SSH_PROD  := ssh -i "$(PROD_KEY)" -o ServerAliveInterval=30 "$(PROD_HOST)"
 
 help:
@@ -23,8 +23,12 @@ help:
 	@echo "  make pgadmin-down    Matikan pgAdmin lokal"
 	@echo ""
 	@echo "=== PRODUCTION (Azure VPS Jakarta) ==="
-	@echo "  make prod-deploy     Pull image GHCR terbaru, migrate DB Azure, restart API, cek /readyz"
-	@echo "  make prod-status     Cek /readyz HTTPS, status container, dan RAM VPS Azure"
+	@echo "  make release-plan    Pratinjau rencana rilis & changelog (dry-run, aman)"
+	@echo "  make release         Rilis resmi: Plan -> Approval -> Deploy sha -> Verify -> Git Tag (BUMP=patch|minor|major)"
+	@echo "  make prod-rollback   Rollback ke tag lama (contoh: make prod-rollback TAG=v1.0.0)"
+	@echo "  make prod-status     Tracing versi/commit live di Azure vs Git + status container & RAM"
+	@echo "  make prod-deploy     Jalankan deploy.sh langsung di Azure tanpa membuat tag baru"
+	@echo "  make prod-sync-scripts  Sinkronkan deploy/scripts/*.sh terbaru ke Azure VPS"
 	@echo "  make prod-logs       Pantau log live container api_app_kita di Azure"
 	@echo "  make prod-backup     Trigger backup Postgres Azure sekarang ke /opt/appkita/backups/"
 	@echo "  make prod-db-tunnel  Buka SSH tunnel pgAdmin/DBeaver (localhost:5433 -> Azure :5432)"
@@ -57,6 +61,9 @@ build:
 
 test:
 	go test ./...
+
+test-scripts:
+	bash scripts/test-semver.sh
 
 tidy:
 	go mod tidy
@@ -117,16 +124,32 @@ migrate-redo:
 # ==============================================================================
 # Operasional Production (Azure VPS Jakarta)
 # ==============================================================================
+BUMP ?= patch
+
+release-plan:
+	@PROD_HOST="$(PROD_HOST)" PROD_KEY="$(PROD_KEY)" PROD_URL="$(PROD_URL)" \
+		bash scripts/release.sh plan "$(BUMP)"
+
+release:
+	@PROD_HOST="$(PROD_HOST)" PROD_KEY="$(PROD_KEY)" PROD_URL="$(PROD_URL)" \
+		bash scripts/release.sh release "$(BUMP)"
+
+prod-rollback:
+	@test -n "$(TAG)" || { echo "Pemakaian: make prod-rollback TAG=v1.0.0"; exit 1; }
+	@PROD_HOST="$(PROD_HOST)" PROD_KEY="$(PROD_KEY)" PROD_URL="$(PROD_URL)" \
+		bash scripts/release.sh rollback "$(TAG)"
+
+prod-sync-scripts:
+	@PROD_HOST="$(PROD_HOST)" PROD_KEY="$(PROD_KEY)" \
+		bash -c 'source scripts/lib/common.sh && sync_vps_deploy_files "$$(pwd)"'
+
 prod-deploy:
-	@echo "==> Deploy image terbaru ke $(PROD_HOST)..."
+	@echo "==> Deploy image saat ini ke $(PROD_HOST)..."
 	$(SSH_PROD) "/opt/appkita/scripts/deploy.sh"
 
 prod-status:
-	@echo "==> Cek HTTPS readiness ($(PROD_URL)/readyz):"
-	@curl -fsS "$(PROD_URL)/readyz" && echo ""
-	@echo ""
-	@echo "==> Status container & RAM di Azure VPS:"
-	$(SSH_PROD) "docker compose -f /opt/appkita/docker-compose.prod.yml ps && echo '' && free -h"
+	@PROD_HOST="$(PROD_HOST)" PROD_KEY="$(PROD_KEY)" PROD_URL="$(PROD_URL)" \
+		bash scripts/prod-status.sh
 
 prod-logs:
 	$(SSH_PROD) "docker logs -f --tail 40 api_app_kita"

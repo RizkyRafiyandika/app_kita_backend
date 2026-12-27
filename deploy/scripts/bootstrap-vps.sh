@@ -40,15 +40,25 @@ fi
 sudo systemctl enable --now docker
 sudo usermod -aG docker "${TARGET_USER}"
 
-echo "==> [4/6] Konfigurasi firewall host (UFW: SSH 22, HTTP 80, HTTPS 443)..."
+echo "==> [4/6] Konfigurasi firewall host (UFW) & hardening SSH..."
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
 sudo ufw allow OpenSSH
-sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 sudo ufw allow 443/udp
 sudo ufw --force enable
 sudo systemctl enable --now fail2ban
+
+sudo tee /etc/ssh/sshd_config.d/99-appkita-hardening.conf >/dev/null <<'SSHEOF'
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+MaxAuthTries 3
+X11Forwarding no
+AllowAgentForwarding no
+SSHEOF
+sudo sshd -t && sudo systemctl reload ssh
 
 echo "==> [5/6] Siapkan struktur direktori ${APP_DIR}..."
 sudo mkdir -p "${APP_DIR}/secrets" "${APP_DIR}/backups" "${APP_DIR}/scripts"
