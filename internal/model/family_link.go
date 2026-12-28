@@ -18,6 +18,7 @@ const (
 	AuditApprove     = "approve"
 	AuditReject      = "reject"
 	AuditRevoke      = "revoke"
+	AuditLeave       = "leave"
 	AuditChangeLevel = "change_level"
 
 	// Proposal Penanggung Jawab yang diputuskan juga masuk permission_audit (§12.6): sengketa

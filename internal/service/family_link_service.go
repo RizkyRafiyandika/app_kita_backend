@@ -42,6 +42,8 @@ type FamilyLinkService interface {
 	Approve(ctx context.Context, patientID, linkID string) error
 	Reject(ctx context.Context, patientID, linkID string) error
 	Revoke(ctx context.Context, patientID, linkID string) error
+	// Leave dipakai Observer untuk berhenti memantau (active) atau membatalkan permintaan (claimed).
+	Leave(ctx context.Context, observerID, linkID string) error
 	// SetLevel mengubah level izin relasi aktif (§12.3). Naik ke MANAGE_LIMITED mensyaratkan PIN
 	// sudah aktif (§12.2); turun dari MANAGE_LIMITED membatalkan proposal pending (§12.6).
 	SetLevel(ctx context.Context, patientID, linkID, level string) error
@@ -306,6 +308,56 @@ func (s *familyLinkService) transitionToRevoked(
 	return err
 }
 
+// Leave dipakai Observer untuk berhenti memantau relasi aktif atau membatalkan klaim yang masih
+// menunggu persetujuan. Proposal pending & kunci E2EE ikut dibersihkan, dan Patient menerima
+// silent refresh agar daftar "Memantau saya" langsung ter-update.
+func (s *familyLinkService) Leave(ctx context.Context, observerID, linkID string) error {
+	if !isUUID(linkID) {
+		return fmt.Errorf("%w: link_id harus UUID", ErrValidation)
+	}
+	now := s.now()
+	var patientID string
+	err := s.repo.Transaction(ctx, func(tx repository.FamilyLinkRepository) error {
+		link, err := tx.FindByID(ctx, linkID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrLinkNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if link.ObserverID == nil || *link.ObserverID != observerID {
+			return ErrLinkForbidden
+		}
+		if link.Status != model.LinkActive && link.Status != model.LinkClaimed {
+			return ErrLinkWrongState
+		}
+
+		patientID = link.PatientID
+		link.Status = model.LinkRevoked
+		link.RevokedAt = &now
+		if err := tx.Update(ctx, link); err != nil {
+			return err
+		}
+		if err := tx.CancelPendingProposalsByLink(ctx, link.ID, now); err != nil {
+			return err
+		}
+		if err := tx.InsertAudit(ctx, auditRow(link.ID, &observerID, model.AuditLeave, &link.PermissionLevel, nil, now)); err != nil {
+			return err
+		}
+		return enqueuePatientSilentRefresh(ctx, tx, patientID, link.ID, "left")
+	})
+	if err == nil {
+		if s.e2ee != nil {
+			if derr := s.e2ee.DeleteKeysByLink(ctx, linkID); derr != nil {
+				slog.Warn("leave gagal hapus family_link_keys", "link_id", linkID, "err", derr)
+			}
+		}
+		cache.InvalidateFamilyPatient(ctx, patientID, observerID)
+		notifier.WakeOutbox()
+	}
+	return err
+}
+
 func (s *familyLinkService) SetLevel(ctx context.Context, patientID, linkID, level string) error {
 	switch level {
 	case model.LevelViewBasic, model.LevelViewFull, model.LevelManageLimited:
@@ -464,6 +516,31 @@ func enqueueObserverSilentRefresh(
 				"type":       "link_updated",
 				"patient_id": patientID,
 				"refresh":    "family_and_observed",
+			},
+			TTLSeconds: 300,
+		},
+	})
+}
+
+// enqueuePatientSilentRefresh mengirim data message senyap agar tab Keluarga Patient langsung
+// menyegarkan daftar pemantau saat Observer berhenti memantau atau membatalkan klaim.
+func enqueuePatientSilentRefresh(
+	ctx context.Context,
+	tx repository.FamilyLinkRepository,
+	patientID, linkID, reason string,
+) error {
+	if patientID == "" {
+		return nil
+	}
+	return tx.EnqueueOutbox(ctx, &model.NotificationOutbox{
+		ID:           newID(),
+		TargetUserID: patientID,
+		DedupeKey:    "link_patient_refresh:" + linkID + ":" + reason + ":" + newID(),
+		Payload: model.NotifPayload{
+			Data: map[string]string{
+				"type":    "link_updated",
+				"link_id": linkID,
+				"refresh": "family",
 			},
 			TTLSeconds: 300,
 		},

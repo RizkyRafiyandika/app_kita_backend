@@ -183,7 +183,8 @@ func SetupRoutesWithOptions(app *fiber.App, db *gorm.DB, notif notifier.Notifier
 	)
 	links.Post("/approve", linkHandler.Approve)        // Patient: claimed -> active
 	links.Post("/reject", linkHandler.Reject)          // Patient: claimed -> revoked
-	links.Post("/revoke", linkHandler.Revoke)          // Patient: active -> revoked (seketika)
+	links.Post("/revoke", linkHandler.Revoke)          // Patient: active/claimed -> revoked (seketika)
+	links.Post("/leave", linkHandler.Leave)            // Observer: berhenti memantau / batal klaim
 	links.Get("/observers", linkHandler.ListObservers) // "Siapa yang memantau saya"
 	links.Get("/key-targets", e2eeHandler.ListKeyTargets)
 	links.Post("/:id/keys", e2eeHandler.UploadLinkKey)

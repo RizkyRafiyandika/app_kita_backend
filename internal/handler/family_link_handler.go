@@ -58,6 +58,19 @@ func (h *FamilyLinkHandler) Revoke(c fiber.Ctx) error {
 	return h.patientAction(c, h.service.Revoke, "Akses dicabut")
 }
 
+// Leave: Observer berhenti memantau relasi aktif atau membatalkan permintaan yang masih pending.
+func (h *FamilyLinkHandler) Leave(c fiber.Ctx) error {
+	var req model.LinkActionRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return badBody(c)
+	}
+	p := middleware.CurrentUser(c)
+	if err := h.service.Leave(c.Context(), p.UserID, req.LinkID); err != nil {
+		return linkError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "message": "Berhenti memantau"})
+}
+
 func (h *FamilyLinkHandler) patientAction(c fiber.Ctx, fn func(ctx context.Context, patientID, linkID string) error, msg string) error {
 	var req model.LinkActionRequest
 	if err := c.Bind().Body(&req); err != nil {

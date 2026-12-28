@@ -408,3 +408,49 @@ func TestFamilyLink_SetLevel(t *testing.T) {
 		t.Fatalf("observer tidak boleh mengubah level, dapat %v", err)
 	}
 }
+
+func TestFamilyLink_Leave_ObserverCanUnlinkActiveAndClaimed(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeLinkRepo()
+	svc := service.NewFamilyLinkService(repo, newFakeUsers())
+
+	// 1. Relasi aktif: hanya Observer yang boleh Leave.
+	inv1, _ := svc.Invite(ctx, patientA)
+	res1, _ := svc.Claim(ctx, observerB, inv1.Code)
+	if err := svc.Approve(ctx, patientA, res1.LinkID); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if err := svc.Leave(ctx, patientA, res1.LinkID); !errors.Is(err, service.ErrLinkForbidden) {
+		t.Fatalf("patient tidak boleh memanggil Leave, dapat %v", err)
+	}
+	beforeOutbox := len(repo.outbox)
+	if err := svc.Leave(ctx, observerB, res1.LinkID); err != nil {
+		t.Fatalf("observer leave active: %v", err)
+	}
+	if _, err := svc.Authorize(ctx, patientA, observerB); !errors.Is(err, service.ErrLinkForbidden) {
+		t.Fatalf("setelah leave Authorize harus forbidden seketika, dapat %v", err)
+	}
+	if len(repo.cancelled) != 1 || repo.cancelled[0] != res1.LinkID {
+		t.Fatalf("leave harus membatalkan proposal pending, dapat %v", repo.cancelled)
+	}
+	if repo.countAudits(model.AuditLeave) != 1 {
+		t.Fatalf("audit leave harus tercatat 1x, dapat %d", repo.countAudits(model.AuditLeave))
+	}
+	if len(repo.outbox) != beforeOutbox+1 || repo.outbox[len(repo.outbox)-1].TargetUserID != patientA {
+		t.Fatalf("leave harus mengirim silent refresh ke patient, outbox=%+v", repo.outbox)
+	}
+	// Leave kedua kali -> ErrLinkWrongState.
+	if err := svc.Leave(ctx, observerB, res1.LinkID); !errors.Is(err, service.ErrLinkWrongState) {
+		t.Fatalf("leave ulang harus ErrLinkWrongState, dapat %v", err)
+	}
+
+	// 2. Relasi masih claimed: Observer bisa membatalkan permintaan.
+	inv2, _ := svc.Invite(ctx, patientA)
+	res2, _ := svc.Claim(ctx, observerB, inv2.Code)
+	if err := svc.Leave(ctx, observerB, res2.LinkID); err != nil {
+		t.Fatalf("observer batal klaim: %v", err)
+	}
+	if repo.links[res2.LinkID].Status != model.LinkRevoked {
+		t.Fatalf("status setelah batal klaim harus revoked, dapat %s", repo.links[res2.LinkID].Status)
+	}
+}
