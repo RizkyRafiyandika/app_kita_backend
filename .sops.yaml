@@ -1,0 +1,18 @@
+# SOPS creation rules — HANYA berisi PUBLIC key `age` (aman di-commit ke Git).
+# Private key `age` WAJIB tetap di luar repo:
+#   - MacBook owner (admin) : ~/.config/sops/age/keys.txt  (WAJIB backup di password manager!)
+#   - Azure VPS production  : /etc/sops/age/keys.txt       (chmod 600, khusus secrets/prod/*)
+#
+# Jika menambah/mengganti public key di file ini, jalankan:
+#   make sops-updatekeys
+creation_rules:
+  # Secret local development: dibuka oleh admin key (tambahkan dev key kolaborator di sini bila perlu).
+  - path_regex: ^secrets/dev/.*
+    age: >-
+      age12psh0l2xms548fkwrzfyu8aex20fxfs08n3n8ds5mldsft5s74qsaceee5
+
+  # Secret production: HANYA dibuka oleh admin key (edit/rotasi) dan Azure VPS key (runtime deploy).
+  - path_regex: ^secrets/prod/.*
+    age: >-
+      age12psh0l2xms548fkwrzfyu8aex20fxfs08n3n8ds5mldsft5s74qsaceee5,
+      age1ecsejxt0d4t4jccc0av64vjn3sveudd75zggw8savskgpn8pafnshkvm7u

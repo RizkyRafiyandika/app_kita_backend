@@ -2,9 +2,11 @@
 	db-up db-down pgadmin-up pgadmin-down stop-all \
 	monitoring-up monitoring-down docker-build docker-api-up docker-api-down \
 	jwt-key migrate-up migrate-down migrate-status migrate-redo \
+	sops-check sops-edit-dev sops-edit-prod sops-updatekeys sops-dev-materialize \
 	release release-plan prod-deploy prod-rollback prod-status prod-logs prod-backup prod-db-tunnel prod-rl-reset prod-sync-scripts
 
 APP := bin/app-kita
+SOPS_AGE_KEY_FILE ?= $(HOME)/.config/sops/age/keys.txt
 
 # Konfigurasi VPS Production (SSH tetap langsung ke host Azure karena Cloudflare hanya proxy HTTP/HTTPS)
 PROD_HOST ?= azureuser@appkita-api.indonesiacentral.cloudapp.azure.com
@@ -21,6 +23,13 @@ help:
 	@echo "  make monitoring-up   Nyalakan Grafana (:3000) + Prometheus + Loki lokal"
 	@echo "  make pgadmin-up      Nyalakan khusus pgAdmin lokal (:5050) tanpa Postgres lokal"
 	@echo "  make pgadmin-down    Matikan pgAdmin lokal"
+	@echo ""
+	@echo "=== CREDENTIALS (SOPS + age) ==="
+	@echo "  make sops-check      Verifikasi seluruh secrets/ terenkripsi & 0 plaintext bocor"
+	@echo "  make sops-edit-dev   Edit secrets/dev/app.enc.env secara aman di editor"
+	@echo "  make sops-edit-prod  Edit secrets/prod/app.enc.env secara aman di editor"
+	@echo "  make sops-updatekeys Sinkronkan penerima key di secrets/ setelah edit .sops.yaml"
+	@echo "  make sops-dev-materialize  Render .env/jwt/firebase dev lokal (khusus docker-api-up)"
 	@echo ""
 	@echo "=== PRODUCTION (Azure VPS Jakarta) ==="
 	@echo "  make release-plan    Pratinjau rencana rilis & changelog (dry-run, aman)"
@@ -54,7 +63,7 @@ dev-down:
 	docker compose --profile api --profile monitoring stop
 
 run:
-	@mkdir -p logs; set -a; [ -f .env ] && . ./.env; set +a; LOG_FILE=$${LOG_FILE:-logs/api.log} go run ./cmd/api
+	@mkdir -p logs; LOG_FILE=$${LOG_FILE:-logs/api.log} bash scripts/with-dev-env.sh go run ./cmd/api
 
 build:
 	go build -o $(APP) ./cmd/api
@@ -64,6 +73,7 @@ test:
 
 test-scripts:
 	bash scripts/test-semver.sh
+	bash scripts/check-sops.sh
 
 tidy:
 	go mod tidy
@@ -110,16 +120,40 @@ jwt-key:
 	go run ./cmd/jwtkey
 
 migrate-up:
-	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate up
+	@bash scripts/with-dev-env.sh go run ./cmd/migrate up
 
 migrate-down:
-	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate down
+	@bash scripts/with-dev-env.sh go run ./cmd/migrate down
 
 migrate-status:
-	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate status
+	@bash scripts/with-dev-env.sh go run ./cmd/migrate status
 
 migrate-redo:
-	@set -a; [ -f .env ] && . ./.env; set +a; go run ./cmd/migrate redo
+	@bash scripts/with-dev-env.sh go run ./cmd/migrate redo
+
+# ==============================================================================
+# Manajemen Kredensial (SOPS + age)
+# ==============================================================================
+sops-check:
+	@bash scripts/check-sops.sh
+
+sops-edit-dev:
+	@SOPS_AGE_KEY_FILE="$(SOPS_AGE_KEY_FILE)" sops secrets/dev/app.enc.env
+
+sops-edit-prod:
+	@SOPS_AGE_KEY_FILE="$(SOPS_AGE_KEY_FILE)" sops secrets/prod/app.enc.env
+
+sops-updatekeys:
+	@SOPS_AGE_KEY_FILE="$(SOPS_AGE_KEY_FILE)" sops updatekeys -y secrets/dev/*.enc.* secrets/prod/*.enc.*
+
+# Opsional: hanya jika ingin menjalankan `make docker-api-up` lokal (yang butuh bind mount file).
+sops-dev-materialize:
+	@umask 077; \
+	{ cat config.dev.env; echo ""; SOPS_AGE_KEY_FILE="$(SOPS_AGE_KEY_FILE)" sops -d secrets/dev/app.enc.env; } > .env; \
+	SOPS_AGE_KEY_FILE="$(SOPS_AGE_KEY_FILE)" sops -d --extract '["private_key"]' secrets/dev/jwt_private.enc.yaml > jwt_private.pem; \
+	SOPS_AGE_KEY_FILE="$(SOPS_AGE_KEY_FILE)" sops -d secrets/dev/firebase.enc.json > serviceAccountKey.json; \
+	chmod 600 .env jwt_private.pem serviceAccountKey.json; \
+	echo "OK: .env, jwt_private.pem, dan serviceAccountKey.json lokal siap untuk docker-api-up (di-ignore Git)."
 
 # ==============================================================================
 # Operasional Production (Azure VPS Jakarta)

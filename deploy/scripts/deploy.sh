@@ -75,27 +75,40 @@ if command -v flock >/dev/null 2>&1; then
   fi
 fi
 
-upsert_env() {
-  local key="$1"
-  local val="$2"
-  local file="${APP_DIR}/.env"
+upsert_env_file() {
+  local file="$1"
+  local key="$2"
+  local val="$3"
   local tmp="${file}.tmp.$$"
-  if grep -q "^${key}=" "${file}"; then
+  if [ -f "${file}" ] && grep -q "^${key}=" "${file}"; then
     awk -v k="${key}" -v v="${val}" 'BEGIN{FS="="} $1==k {print k "=" v; next} {print}' "${file}" > "${tmp}"
   else
-    cat "${file}" > "${tmp}"
-    printf '\n%s=%s\n' "${key}" "${val}" >> "${tmp}"
+    [ -f "${file}" ] && cat "${file}" > "${tmp}" || : > "${tmp}"
+    printf '%s=%s\n' "${key}" "${val}" >> "${tmp}"
   fi
   chmod 600 "${tmp}"
   mv "${tmp}" "${file}"
 }
 
+USE_SOPS=0
+if [ -f "${APP_DIR}/secrets-enc/app.enc.env" ] && [ -x "${SCRIPT_DIR}/decrypt-secrets.sh" ]; then
+  USE_SOPS=1
+fi
+
+RELEASE_STATE_FILE="${APP_DIR}/.env"
+if [ "${USE_SOPS}" -eq 1 ]; then
+  RELEASE_STATE_FILE="${APP_DIR}/.release.env"
+fi
+
 ENV_BACKUP=""
 restore_env_on_pull_fail() {
   if [ -n "${ENV_BACKUP}" ] && [ -f "${ENV_BACKUP}" ]; then
-    echo "WARN: Mengembalikan .env ke kondisi sebelum deploy..." >&2
-    mv "${ENV_BACKUP}" "${APP_DIR}/.env"
-    chmod 600 "${APP_DIR}/.env"
+    echo "WARN: Mengembalikan $(basename "${RELEASE_STATE_FILE}") ke kondisi sebelum deploy..." >&2
+    mv "${ENV_BACKUP}" "${RELEASE_STATE_FILE}"
+    chmod 600 "${RELEASE_STATE_FILE}"
+    if [ "${USE_SOPS}" -eq 1 ]; then
+      "${SCRIPT_DIR}/decrypt-secrets.sh" >/dev/null || true
+    fi
   fi
 }
 
@@ -107,8 +120,13 @@ cleanup_env_backup() {
 
 cd "${APP_DIR}"
 
-echo "==> [1/6] Validasi file konfigurasi & kredensial..."
-for required in ".env" "Caddyfile" "secrets/jwt_private.pem" "secrets/serviceAccountKey.json"; do
+echo "==> [1/6] Validasi & dekripsi konfigurasi/kredensial..."
+if [ "${USE_SOPS}" -eq 1 ]; then
+  # Pastikan .release.env sudah ter-bootstrap sebelum kita simpan backup-nya.
+  "${SCRIPT_DIR}/decrypt-secrets.sh"
+fi
+
+for required in ".env" "Caddyfile" "secrets/jwt_private.pem" "secrets/serviceAccountKey.json" "certs/origin.pem" "certs/origin.key"; do
   if [ ! -f "${APP_DIR}/${required}" ]; then
     echo "ERROR: File wajib tidak ditemukan: ${APP_DIR}/${required}" >&2
     exit 1
@@ -130,17 +148,21 @@ for secret in "secrets/jwt_private.pem" "secrets/serviceAccountKey.json"; do
   fi
 done
 
-# Simpan salinan .env sebelum diubah agar bisa dikembalikan otomatis jika pull gagal.
+# Simpan salinan state rilis sebelum diubah agar bisa dikembalikan otomatis jika pull gagal.
 if [ -n "${TARGET_IMAGE}" ] || [ -n "${TARGET_VERSION}" ]; then
-  ENV_BACKUP="${APP_DIR}/.env.predeploy.$$"
-  cp -p "${APP_DIR}/.env" "${ENV_BACKUP}"
+  ENV_BACKUP="${RELEASE_STATE_FILE}.predeploy.$$"
+  cp -p "${RELEASE_STATE_FILE}" "${ENV_BACKUP}"
   if [ -n "${TARGET_IMAGE}" ]; then
     echo "    Pin API_IMAGE=${TARGET_IMAGE}"
-    upsert_env "API_IMAGE" "${TARGET_IMAGE}"
+    upsert_env_file "${RELEASE_STATE_FILE}" "API_IMAGE" "${TARGET_IMAGE}"
   fi
   if [ -n "${TARGET_VERSION}" ]; then
     echo "    Set APP_VERSION=${TARGET_VERSION}"
-    upsert_env "APP_VERSION" "${TARGET_VERSION}"
+    upsert_env_file "${RELEASE_STATE_FILE}" "APP_VERSION" "${TARGET_VERSION}"
+  fi
+  # Rakit ulang .env dengan API_IMAGE / APP_VERSION terbaru bila mode SOPS aktif.
+  if [ "${USE_SOPS}" -eq 1 ]; then
+    "${SCRIPT_DIR}/decrypt-secrets.sh" >/dev/null
   fi
 fi
 

@@ -97,40 +97,27 @@ Ganti `<AZURE_HOST>` dengan IP publik VM atau FQDN Azure kamu (misal `appkita-ap
 
 ---
 
-## Tahap 3 — Pasang Secrets, `.env`, dan Login GHCR
+## Tahap 3 — Pasang Kunci `age` VPS (SOPS) & Login GHCR
 
-1. **Upload `serviceAccountKey.json` dari MacBook ke VPS:**
-   ```bash
-   scp -i ~/.ssh/key-appkita-azure.pem \
-     "/Users/rizkyrafiyandika/projects/project app-kita/app_kita_backend/serviceAccountKey.json" \
-     azureuser@<AZURE_HOST>:/opt/appkita/secrets/serviceAccountKey.json
-   ```
-2. **Di VPS, buat private key JWT Ed25519 baru khusus production & set izin UID `10001`:**
-   ```bash
-   cd /opt/appkita
-   openssl genpkey -algorithm ED25519 -out secrets/jwt_private.pem
-   sudo chown 10001:10001 secrets/jwt_private.pem secrets/serviceAccountKey.json
-   sudo chmod 600 secrets/jwt_private.pem secrets/serviceAccountKey.json
-   ```
-3. **Generate password acak & isi `/opt/appkita/.env`:**
-   ```bash
-   # Jalankan 3 kali untuk mendapatkan nilai acak DB_PASSWORD, REDIS_PASSWORD, dan ADMIN_API_KEY:
-   openssl rand -hex 24
-   openssl rand -hex 24
-   openssl rand -hex 32
+> **Arsitektur SOPS + `age` (Pola 1):** seluruh kredensial produksi (`app.enc.env`, `jwt_private.enc.yaml`, `firebase.enc.json`, `cloudflare-origin.enc.yaml`) tersimpan terenkripsi di `secrets/prod/` dalam repo Git. Kamu **tidak perlu** lagi menyalin `.env` / `jwt_private.pem` / `serviceAccountKey.json` / `origin.key` secara manual lewat `scp`.
 
-   nano /opt/appkita/.env
+1. **Tambahkan public key `age` milik VPS ke `.sops.yaml` di MacBook** (public key dicetak otomatis di akhir `bootstrap-vps.sh`, atau cek lewat `age-keygen -y /etc/sops/age/keys.txt` di VPS):
+   ```bash
+   # Di MacBook (dalam folder app_kita_backend):
+   # 1) Tambahkan public key VPS ke creation_rules (^secrets/prod/.*) di .sops.yaml
+   make sops-updatekeys
+   make sops-check
+   make prod-sync-scripts   # Sinkronkan config.prod.env, scripts/*.sh, dan secrets/prod/*.enc.* ke VPS
    ```
-   Pastikan `DOMAIN=` diisi tepat dengan FQDN Azure kamu (tanpa `https://`), misalnya:
-   ```dotenv
-   DOMAIN=appkita-api.southeastasia.cloudapp.azure.com
-   ```
-4. **Login GHCR (wajib jika repo/package GitHub kamu private):**
+2. **Dekripsi otomatis saat deploy:** ketika `./scripts/deploy.sh` berjalan di VPS, script otomatis memanggil `./scripts/decrypt-secrets.sh` menggunakan `/etc/sops/age/keys.txt` (`chmod 600`) untuk merender `.env` (dari `config.prod.env` + `.release.env` + `.secrets.env`), `secrets/{jwt_private.pem,serviceAccountKey.json}` (`10001:10001`, `chmod 600`), dan `certs/origin.{pem,key}`.
+3. **Login GHCR (wajib jika repo/package GitHub kamu private):**
    - Buat Personal Access Token (classic) di GitHub → **Settings → Developer settings → Personal access tokens → Tokens (classic)** dengan centang **`read:packages`**.
    - Login di VPS (cukup sekali):
      ```bash
      echo "<GITHUB_PAT_KAMU>" | docker login ghcr.io -u RizkyRafiyandika --password-stdin
      ```
+
+*(Catatan: `.env.prod.example` tetap disimpan sebagai referensi dokumentasi variabel lingkungan.)*
 
 ---
 

@@ -139,3 +139,23 @@ make pgadmin-up / pgadmin-down # Nyalakan/matikan khusus pgAdmin lokal (:5050)
 **Monitoring Gratis di Production:**
 - Pasang **UptimeRobot / Better Stack (Free Tier)** untuk ping `https://api.rafiyandika-dev.me/readyz` tiap 5 menit + notif Telegram/Email jika down.
 - Tahap 2 (saat laptop server 24 GB aktif): sambungkan **Prometheus + Grafana** + cron `rsync` off-site backup lewat **Tailscale** (lihat [deploy/AZURE_SETUP.md](../deploy/AZURE_SETUP.md)).
+
+---
+
+## G. Manajemen Kredensial dengan SOPS + `age`
+
+Seluruh rahasia backend disimpan **terenkripsi di Git** pada folder `secrets/{dev,prod}/*.enc.*` menggunakan `getsops/sops` + `age`, terpisah dari konfigurasi non-secret (`config.dev.env` dan `deploy/config.prod.env`) serta state rilis (`.release.env` di VPS).
+
+- **Lokasi private key `age` (JANGAN PERNAH commit ke Git):**
+  - MacBook owner (`admin`): `~/.config/sops/age/keys.txt` *(simpan salinan backup di password manager!)*
+  - Azure VPS (`prod-vps`): `/etc/sops/age/keys.txt` (`chmod 600`, hanya bisa mendekripsi `secrets/prod/*`)
+- **Perintah harian:**
+  ```bash
+  make sops-edit-dev        # Edit secret dev (secrets/dev/app.enc.env) secara aman
+  make sops-edit-prod       # Edit secret prod (secrets/prod/app.enc.env) lalu commit & deploy
+  make sops-check           # Pastikan seluruh file secrets/ terenkripsi & 0 plaintext bocor
+  make sops-updatekeys      # Sinkronkan penerima setelah menambah/rotasi public key di .sops.yaml
+  make prod-sync-scripts    # Kirim secrets/prod/*.enc.* & script terbaru ke Azure VPS
+  make prod-deploy          # Dekripsi ulang di VPS (/opt/appkita/scripts/decrypt-secrets.sh) & restart
+  ```
+- **Dev lokal tanpa file `.env` mentah:** `make dev`, `make run`, dan `make migrate-*` memakai `scripts/with-dev-env.sh` + `sops exec-env` untuk menyuntikkan secret langsung ke RAM proses Go. Jika ingin menjalankan simulasi container lokal (`make docker-api-up`), jalankan `make sops-dev-materialize` terlebih dahulu.

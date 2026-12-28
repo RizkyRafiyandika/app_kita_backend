@@ -65,6 +65,11 @@ jobs:
       - name: Static check (go vet)
         run: go vet ./...
 
+      - name: Verify SOPS secrets guardrail & release scripts
+        run: |
+          bash scripts/check-sops.sh
+          bash scripts/test-semver.sh
+
       - name: Run full test suite (unit + Postgres + Redis)
         run: go test -race -count=1 ./...
 

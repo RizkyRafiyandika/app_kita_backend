@@ -18,22 +18,33 @@ vendor/
 # Go workspace file
 go.work
 
-# Environment files
+# Environment & runtime state files (plaintext — JANGAN pernah commit)
 .env
+.secrets.env
+.release.env
 deploy/.env
+deploy/.release.env
 deploy/secrets/
 deploy/certs/
 deploy/backups/
+
+# SOPS secrets: abaikan SEMUA file mentah di secrets/, HANYA izinkan *.enc.{env,yaml,json}
+secrets/**
+!secrets/
+!secrets/dev/
+!secrets/prod/
+!secrets/**/*.enc.env
+!secrets/**/*.enc.yaml
+!secrets/**/*.enc.json
 
 # Build output
 bin/
 logs/
 
-# Firebase service account (secret)
+# Firebase service account & private keys (plaintext — secret)
 serviceAccountKey.json
-
-# Private key penanda tangan JWT (secret)
 *.pem
+*.key
 
 # macOS
 .DS_Store

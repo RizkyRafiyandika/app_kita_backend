@@ -44,20 +44,29 @@ scp_prod() {
   scp -q -i "${PROD_KEY}" -o ConnectTimeout=10 "$@"
 }
 
-# Sinkronkan file deploy/ terbaru (docker-compose.prod.yml, Caddyfile, scripts/*.sh) ke VPS
-# tanpa pernah menyentuh .env, secrets/, maupun backups/.
+# Sinkronkan file deploy/ terbaru (docker-compose.prod.yml, Caddyfile, config.prod.env, scripts/*.sh)
+# beserta secret terenkripsi SOPS (secrets/prod/*.enc.*) ke VPS tanpa pernah menyentuh
+# /etc/sops/age/keys.txt, .release.env, maupun backups/.
 sync_vps_deploy_files() {
   local repo_root="$1"
-  log_info "Menyinkronkan script deploy terbaru ke ${PROD_HOST}:${REMOTE_APP_DIR}..."
+  log_info "Menyinkronkan script deploy & secret terenkripsi SOPS ke ${PROD_HOST}:${REMOTE_APP_DIR}..."
+  ssh_prod "mkdir -p ${REMOTE_APP_DIR}/scripts ${REMOTE_APP_DIR}/secrets-enc"
   scp_prod \
     "${repo_root}/deploy/docker-compose.prod.yml" \
     "${repo_root}/deploy/Caddyfile" \
+    "${repo_root}/deploy/config.prod.env" \
     "${PROD_HOST}:${REMOTE_APP_DIR}/"
   scp_prod \
     "${repo_root}/deploy/scripts/deploy.sh" \
+    "${repo_root}/deploy/scripts/decrypt-secrets.sh" \
     "${repo_root}/deploy/scripts/backup-db.sh" \
     "${repo_root}/deploy/scripts/restore-db.sh" \
     "${PROD_HOST}:${REMOTE_APP_DIR}/scripts/"
+  if [ -d "${repo_root}/secrets/prod" ] && compgen -G "${repo_root}/secrets/prod/*.enc.*" >/dev/null; then
+    scp_prod \
+      "${repo_root}"/secrets/prod/*.enc.* \
+      "${PROD_HOST}:${REMOTE_APP_DIR}/secrets-enc/"
+  fi
   ssh_prod "chmod +x ${REMOTE_APP_DIR}/scripts/*.sh"
 }
 
