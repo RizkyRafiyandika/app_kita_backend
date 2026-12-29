@@ -29,6 +29,8 @@ const (
 	NotifSyncRequest           = "sync_request"
 	NotifDeviceTransferRequest  = "device_transfer_request"
 	NotifDeviceTransferredEmpty = "device_transferred_empty"
+	NotifBackupRecoveryRequest  = "backup_recovery_request"
+	NotifBackupRecoveryApproved = "backup_recovery_approved"
 	NotifSessionRevoked         = "session_revoked"
 )
 

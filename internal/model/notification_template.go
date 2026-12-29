@@ -46,6 +46,8 @@ const (
 	TplDoseLateReportUnreminded = "dose.late_report.unreminded"
 	TplDeviceContactLost        = "device.contact_lost"
 	TplDeviceTransferredEmpty   = "device.transferred_empty"
+	TplBackupRecoveryRequest    = "backup.recovery_request"
+	TplBackupRecoveryApproved   = "backup.recovery_approved"
 	TplProposalApplied          = "proposal.applied"
 	TplProposalRejected         = "proposal.rejected"
 	TplProposalExpired          = "proposal.expired"

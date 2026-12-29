@@ -10,6 +10,7 @@ const (
 
 	RouteHome           = "appkita://home"
 	RouteFamily         = "appkita://keluarga"
+	RouteFamilyManage   = "appkita://keluarga/kelola"
 	RouteDeviceTransfer = "appkita://pindah-hp"
 )
 

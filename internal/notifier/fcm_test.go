@@ -97,6 +97,9 @@ func TestBuildMessage_KeepsRouteAndSkipsDataOnly(t *testing.T) {
 }
 
 func TestRouteObserved(t *testing.T) {
+	if RouteFamilyManage != "appkita://keluarga/kelola" {
+		t.Fatalf("rute kelola keluarga salah: %s", RouteFamilyManage)
+	}
 	if got := RouteObserved("abc-123"); got != "appkita://keluarga/pantau/abc-123" {
 		t.Fatalf("rute keluarga dipantau salah: %s", got)
 	}

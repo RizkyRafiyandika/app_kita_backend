@@ -153,6 +153,23 @@ func SetupRoutesWithOptions(app *fiber.App, db *gorm.DB, notif notifier.Notifier
 	syncHandler := handler.NewSyncHandler(service.NewSyncServiceWithLinks(repository.NewSyncRepository(db), linkRepo))
 	api.Post("/sync", requireAuth, requireActiveSession, syncHandler.Sync)
 
+	// Cadangan otomatis terenkripsi (Zero-Knowledge E2EE Vault) + Kontak Pemulihan Keluarga.
+	backupHandler := handler.NewBackupHandler(
+		service.NewBackupService(repository.NewBackupRepository(db), linkRepo, e2eeRepo, userRepo),
+	)
+	backupRecoveryRule := ratelimit.RuleFromWindow(10, time.Hour)
+	backup := api.Group("/backup", requireAuth, requireActiveSession)
+	backup.Put("/vault", backupHandler.PutVault)
+	backup.Get("/vault/meta", backupHandler.GetMeta)
+	backup.Get("/vault", backupHandler.DownloadVault)
+	backup.Delete("/vault", backupHandler.DeleteVault)
+	backup.Post("/guardians", backupHandler.UploadGuardianKey)
+	backup.Post("/recovery/requests", middleware.LimitByUser(limiter, "backup-recovery", backupRecoveryRule), backupHandler.CreateRecoveryRequest)
+	backup.Get("/recovery/requests/incoming", backupHandler.ListIncomingRecoveryRequests)
+	backup.Get("/recovery/requests/outgoing", backupHandler.ListOutgoingRecoveryRequests)
+	backup.Post("/recovery/requests/:id/approve", backupHandler.ApproveRecoveryRequest)
+	backup.Post("/recovery/requests/:id/reject", backupHandler.RejectRecoveryRequest)
+
 	// Linking keluarga (§12.2, §12.6) + endpoint Observer read-only.
 	manageRepo := repository.NewManageRepository(db)
 	linkSvc := service.NewFamilyLinkServiceWithE2EE(linkRepo, userRepo, e2eeRepo)
