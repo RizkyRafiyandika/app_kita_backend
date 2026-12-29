@@ -59,6 +59,7 @@ func main() {
 	app.Use(telemetry.Middleware())
 
 	db := config.ConnectDB()
+	config.SetActiveMonitoringPolicy(config.LoadMonitoringPolicy())
 	notifier.UseTemplateSource(repository.NewNotificationTemplateRepository(db))
 
 	notif := notifier.NewFCM(config.InitFirebase())

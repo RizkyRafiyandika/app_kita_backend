@@ -3,6 +3,7 @@ package service
 import (
 	"app-kita/internal/authn"
 	"app-kita/internal/cache"
+	"app-kita/internal/config"
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
@@ -107,7 +108,10 @@ type deviceTransferService struct {
 
 func NewDeviceTransferService(repo repository.AuthRepository, cfg DeviceTransferConfig) DeviceTransferService {
 	if cfg.AutoApproveAfter <= 0 {
-		cfg.AutoApproveAfter = defaultTransferAutoApprove
+		cfg.AutoApproveAfter = config.ActiveMonitoringPolicy().TransferAutoApproveAfter
+		if cfg.AutoApproveAfter <= 0 {
+			cfg.AutoApproveAfter = defaultTransferAutoApprove
+		}
 	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
@@ -243,7 +247,7 @@ func (s *deviceTransferService) Incoming(ctx context.Context, p authn.Principal)
 		if !now.Before(t.AutoApproveAt) {
 			// Batas waktu lewat tanpa jawaban: selesaikan sekarang. Status completed dikembalikan
 			// supaya app HP lama langsung tahu dirinya sudah dipindahkan.
-			if err := s.complete(ctx, tx, t, now); err != nil {
+			if err := s.complete(ctx, tx, t, now, false); err != nil {
 				return err
 			}
 		}
@@ -264,7 +268,7 @@ func (s *deviceTransferService) Approve(ctx context.Context, p authn.Principal, 
 	return s.act(ctx, p, id,
 		func(t *model.DeviceTransfer) bool { return t.FromDeviceID == p.DeviceID },
 		func(ctx context.Context, tx repository.AuthRepository, t *model.DeviceTransfer, now time.Time) error {
-			if err := s.complete(ctx, tx, t, now); err != nil {
+			if err := s.complete(ctx, tx, t, now, payload != nil); err != nil {
 				return err
 			}
 			if payload == nil {
@@ -432,7 +436,7 @@ func (s *deviceTransferService) act(
 		result = t
 
 		if t.Status == model.TransferPending && !now.Before(t.AutoApproveAt) {
-			if err := s.complete(ctx, tx, t, now); err != nil {
+			if err := s.complete(ctx, tx, t, now, false); err != nil {
 				return err
 			}
 		}
@@ -468,7 +472,7 @@ func (s *deviceTransferService) AutoApproveDue(ctx context.Context) (int, error)
 				return nil
 			}
 			done++
-			return s.complete(ctx, tx, t, now)
+			return s.complete(ctx, tx, t, now, false)
 		})
 		if err != nil {
 			slog.ErrorContext(ctx, "transfer: persetujuan otomatis gagal", "transfer_id", id, "err", err)
@@ -479,9 +483,10 @@ func (s *deviceTransferService) AutoApproveDue(ctx context.Context) (int, error)
 
 // complete menjalankan pindah HP dalam transaksi pemanggil: HP tujuan aktif, semua HP aktif lain
 // (normalnya hanya HP asal) dinonaktifkan dan sesinya dicabut dengan alasan "moved", lalu masing-
-// masing diberi satu push "akunmu dipindahkan". fcm_token HP lama sengaja belum dilepas supaya push
-// itu sampai; outbox worker melepasnya setelah terkirim.
-func (s *deviceTransferService) complete(ctx context.Context, tx repository.AuthRepository, t *model.DeviceTransfer, now time.Time) error {
+// masing diberi satu push "akunmu dipindahkan". Jika pindah selesai TANPA paket data (`hasPackage=false`,
+// mis. HP lama rusak/hilang via kode email atau auto-approve 24 jam), rencana obat & kontrol lama
+// langsung dibersihkan dan Observer aktif diberi 1 kabar tenang agar tidak muncul jadwal hantu.
+func (s *deviceTransferService) complete(ctx context.Context, tx repository.AuthRepository, t *model.DeviceTransfer, now time.Time, hasPackage bool) error {
 	others, err := tx.OtherActiveDevices(ctx, t.UserID, t.ToDeviceID)
 	if err != nil {
 		return err
@@ -532,8 +537,63 @@ func (s *deviceTransferService) complete(ctx context.Context, tx repository.Auth
 			return err
 		}
 	}
-	slog.InfoContext(ctx, "transfer: akun dipindahkan", "transfer_id", t.ID, "user_id", t.UserID, "moved", len(moved))
+
+	if !hasPackage && t.FromDeviceID != t.ToDeviceID {
+		pruned, dismissed, err := tx.PrunePatientPlansOnEmptyTransfer(ctx, t.UserID, now)
+		if err != nil {
+			return err
+		}
+		observerIDs, err := tx.FindActiveObserverIDsForPatient(ctx, t.UserID)
+		if err != nil {
+			return err
+		}
+		for _, d := range dismissed {
+			for _, obsID := range observerIDs {
+				if err := tx.EnqueueOutbox(ctx, notifier.BuildDoseDismissItem(t.UserID, d.OccurrenceID, obsID, d.Reason)); err != nil {
+					return err
+				}
+			}
+		}
+		if pruned && len(observerIDs) > 0 {
+			patientName := "keluarga kamu"
+			if patient, err := tx.FindUserByID(ctx, t.UserID); err == nil && patient != nil {
+				if n := strings.TrimSpace(patient.DisplayName); n != "" {
+					patientName = n
+				}
+			}
+			emptyMsg := notifier.Render(ctx, model.TplDeviceTransferredEmpty, notifier.Vars{
+				"patient_name": patientName,
+			})
+			for _, obsID := range observerIDs {
+				if err := tx.EnqueueOutbox(ctx, &model.NotificationOutbox{
+					ID:           newID(),
+					TargetUserID: obsID,
+					DedupeKey:    "device_transferred_empty:" + t.ID + ":" + obsID,
+					Payload: model.NotifPayload{
+						Title: emptyMsg.Title,
+						Body:  emptyMsg.Body,
+						Data: notifier.WithTemplateDialog(emptyMsg, map[string]string{
+							"type":                  model.NotifDeviceTransferredEmpty,
+							"patient_id":            t.UserID,
+							notifier.DataKeyRefresh: "observed_today",
+							notifier.DataKeyChannel: model.AndroidChannelFamilyAlert,
+							notifier.DataKeyRoute:   notifier.RouteObserved(t.UserID),
+						}),
+						TTLSeconds: int(24 * time.Hour / time.Second),
+					},
+				}); err != nil {
+					return err
+				}
+			}
+			cache.InvalidateFamilyPatient(ctx, t.UserID, observerIDs...)
+		} else if pruned {
+			cache.InvalidateFamilyPatient(ctx, t.UserID)
+		}
+	}
+
+	slog.InfoContext(ctx, "transfer: akun dipindahkan", "transfer_id", t.ID, "user_id", t.UserID, "moved", len(moved), "has_package", hasPackage)
 	cache.InvalidateSessionUser(ctx, t.UserID)
+	notifier.WakeOutbox()
 	return nil
 }
 

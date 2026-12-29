@@ -100,7 +100,7 @@ func TestStore_DBOverridesFallbackAndCaches(t *testing.T) {
 // mengubah teks yang diterima pengguna.
 func TestFallback_MatchesMigrationSeed(t *testing.T) {
 	var sql string
-	for _, f := range []string{"00021_create_notification_templates.sql", "00024_create_device_transfers.sql", "00031_control_visits.sql", "00033_observer_due_reminders.sql", "00034_observer_offline_mute.sql"} {
+	for _, f := range []string{"00021_create_notification_templates.sql", "00024_create_device_transfers.sql", "00031_control_visits.sql", "00033_observer_due_reminders.sql", "00034_observer_offline_mute.sql", "00035_device_transferred_empty_template.sql"} {
 		raw, err := os.ReadFile("../../migrations/" + f)
 		if err != nil {
 			t.Fatalf("baca migrasi: %v", err)
@@ -161,7 +161,7 @@ func TestFallback_MatchesMigrationSeed(t *testing.T) {
 		checkMeta(m[6], m[1], m[2], m[3], m[4], m[5])
 	}
 	insMeta := regexp.MustCompile(`\('([a-z_.]+)', '(?:push|local)', '(?:patient|observer)',\s*'(?:[^']|'')*',\s*'(?:[^']|'')*',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)',\s*(NULL|'[^']*')\)`)
-	for _, f := range []string{"00031_control_visits.sql", "00033_observer_due_reminders.sql", "00034_observer_offline_mute.sql"} {
+	for _, f := range []string{"00031_control_visits.sql", "00033_observer_due_reminders.sql", "00034_observer_offline_mute.sql", "00035_device_transferred_empty_template.sql"} {
 		extraSQL, err := os.ReadFile("../../migrations/" + f)
 		if err != nil {
 			t.Fatalf("baca migrasi %s: %v", f, err)

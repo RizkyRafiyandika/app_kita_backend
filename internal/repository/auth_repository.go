@@ -55,6 +55,8 @@ type AuthRepository interface {
 	DeleteTransferPackagesBefore(ctx context.Context, before time.Time) (int64, error)
 	DeleteResolvedTransfersBefore(ctx context.Context, before time.Time) (int64, error)
 	EnqueueOutbox(ctx context.Context, item *model.NotificationOutbox) error
+	PrunePatientPlansOnEmptyTransfer(ctx context.Context, patientID string, now time.Time) (bool, []DismissedOccurrence, error)
+	FindActiveObserverIDsForPatient(ctx context.Context, patientID string) ([]string, error)
 
 	// Kode OTP email (auth_email_repository.go).
 	SetEmailVerified(ctx context.Context, userID string, at time.Time) error
@@ -369,4 +371,12 @@ func (r *authRepository) DeleteResolvedTransfersBefore(ctx context.Context, befo
 func (r *authRepository) EnqueueOutbox(ctx context.Context, item *model.NotificationOutbox) error {
 	_, err := NewOutboxRepository(r.db).Enqueue(ctx, r.db, item)
 	return err
+}
+
+func (r *authRepository) PrunePatientPlansOnEmptyTransfer(ctx context.Context, patientID string, now time.Time) (bool, []DismissedOccurrence, error) {
+	return PruneAllActivePlans(r.db.WithContext(ctx), patientID, now)
+}
+
+func (r *authRepository) FindActiveObserverIDsForPatient(ctx context.Context, patientID string) ([]string, error) {
+	return NewFamilyLinkRepository(r.db).FindActiveObserverIDs(ctx, patientID)
 }

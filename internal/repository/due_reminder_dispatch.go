@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"app-kita/internal/config"
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"context"
@@ -41,8 +42,20 @@ func dispatchDueCandidates(ctx context.Context, tx *gorm.DB, candidates []model.
 	obsCache := map[string][]model.ActiveObserver{}
 	enqueued := 0
 
+	policy := config.ActiveMonitoringPolicy()
+
 	for i := range candidates {
 		c := &candidates[i]
+		// Rem otomatis anti-spam: bila HP Patient sudah tidak tersambung >= LongOfflineSuppressAfter
+		// (default 24 jam), hentikan pengingat rutin dose_due dan cukup andalkan CONTACT_LOST harian.
+		if c.LastSyncAt != nil && asOf.Sub(*c.LastSyncAt) >= policy.LongOfflineSuppressAfter {
+			if c.ObserverNextRemindAt != nil {
+				if err := occRepo.UpdateObserverNextRemindAt(ctx, c.ID, nil); err != nil {
+					return enqueued, fmt.Errorf("bersihkan next remind long-offline occ %s: %w", c.ID, err)
+				}
+			}
+			continue
+		}
 		maxCount, _, _ := notifier.DueReminderPolicy(c.Priority)
 		if c.ObserverRemindCount >= maxCount {
 			if c.ObserverNextRemindAt != nil {
@@ -73,9 +86,10 @@ func dispatchDueCandidates(ctx context.Context, tx *gorm.DB, candidates []model.
 		}
 		offline := notifier.IsPatientOffline(c.LastSyncAt, c.DueAt)
 		for _, obs := range observers {
-			// Gaya A: pengingat pertama tetap dikirim agar Observer tahu jadwal mulai & HP offline;
-			// pengulangan (ke-2 dst.) dilewati untuk Observer yang membisukan selama offline.
-			if offline && nextCount >= 2 && obs.MutedWhileOffline {
+			// Jeda sementara saat HP Patient offline: begitu Observer menekan "Jeda sampai aktif",
+			// seluruh pengingat saat offline (awal maupun ulangan) berhenti total dan otomatis aktif
+			// lagi saat HP Patient kembali sync.
+			if offline && obs.MutedWhileOffline {
 				continue
 			}
 			item := notifier.BuildDoseDueItem(ctx, c, obs, nextCount, asOf)

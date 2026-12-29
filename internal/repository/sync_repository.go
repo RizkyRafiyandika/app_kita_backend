@@ -38,6 +38,8 @@ type SyncInput struct {
 	ControlVisits []model.ControlVisit
 	// ActiveItemIDs: nil = jangan bersihkan apa pun (lihat model.SyncRequest).
 	ActiveItemIDs *[]string
+	// ActiveControlVisitIDs: nil = jangan bersihkan jadwal kontrol; [] = semua jadwal kontrol aktif sudah kosong.
+	ActiveControlVisitIDs *[]string
 }
 
 // DismissedOccurrence menandakan dosis yang pengingat aktifnya di HP Observer harus segera
@@ -59,6 +61,9 @@ type SyncResult struct {
 	// OfflineMuteReset bernilai true jika sync ini otomatis mereset minimal satu relasi Observer
 	// yang sebelumnya membisukan pengulangan saat HP Patient offline (Gaya A).
 	OfflineMuteReset bool
+	// Pruned bernilai true jika pruneOrphans atau pruneOrphanControlVisits mengubah/memangkas baris
+	// di server (mis. HP baru kosong sync `active_item_ids=[]`), agar layar Observer tetap di-refresh.
+	Pruned bool
 }
 
 type syncRepository struct {
@@ -240,9 +245,14 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 		}
 
 		if in.ActiveItemIDs != nil {
-			if err := pruneOrphans(tx, in.PatientID, in.Now, *in.ActiveItemIDs); err != nil {
+			pruned, dismissed, err := pruneOrphans(tx, in.PatientID, in.Now, *in.ActiveItemIDs)
+			if err != nil {
 				return err
 			}
+			if pruned {
+				result.Pruned = true
+			}
+			result.Dismissed = append(result.Dismissed, dismissed...)
 		}
 
 		if len(in.ControlVisits) > 0 {
@@ -263,6 +273,16 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 				} else {
 					result.Rejected = append(result.Rejected, cv.ID)
 				}
+			}
+		}
+
+		if in.ActiveControlVisitIDs != nil {
+			prunedCtrl, err := pruneOrphanControlVisits(tx, in.PatientID, in.Now, *in.ActiveControlVisitIDs)
+			if err != nil {
+				return err
+			}
+			if prunedCtrl {
+				result.Pruned = true
 			}
 		}
 
@@ -307,30 +327,132 @@ func (r *syncRepository) Sync(ctx context.Context, in SyncInput) (SyncResult, er
 //     menunjuknya).
 //   - occurrence obat itu yang masih rencana murni (belum jatuh tempo, belum pernah tampil, belum
 //     ditandai, belum disapu): dihapus. Riwayat yang sudah terjadi tidak disentuh.
+//   - occurrence obat itu yang sedang jatuh tempo hari ini (due_at <= now, belum ditandai & belum
+//     disapu) ATAU belum pernah dilaporkan berbunyi oleh perangkat mana pun (delivery_state=UNKNOWN
+//     & belum ditandai — termasuk yang sudah disapu sebagai NO_REPORT saat HP lama offline):
+//     notify_observer dimatikan + swept_at diisi bila masih kosong + observer_next_remind_at
+//     dikosongkan, serta mengembalikan `dose_dismiss` khusus untuk yang masih aktif/belum disapu.
+//     Riwayat nyata (TAKEN, SKIPPED, atau MISSED yang pernah berbunyi delivery_state=SHOWN) tetap utuh.
 //   - shared_items yang ADA di keep tapi nonaktif: diaktifkan lagi. Terjadi saat akun pindah ke HP
 //     kosong (obatnya dinonaktifkan) lalu kembali ke HP yang masih menyimpan obatnya.
-func pruneOrphans(tx *gorm.DB, patientID string, now time.Time, keep []string) error {
+func pruneOrphans(tx *gorm.DB, patientID string, now time.Time, keep []string) (bool, []DismissedOccurrence, error) {
+	pruned := false
 	if len(keep) > 0 {
-		if err := tx.Model(&model.SharedItem{}).
+		res := tx.Model(&model.SharedItem{}).
 			Where("patient_id = ? AND is_active = false AND id IN ?", patientID, keep).
-			Updates(map[string]any{"is_active": true, "updated_at": now}).Error; err != nil {
-			return err
+			Updates(map[string]any{"is_active": true, "updated_at": now})
+		if res.Error != nil {
+			return false, nil, res.Error
+		}
+		if res.RowsAffected > 0 {
+			pruned = true
 		}
 	}
+
 	items := tx.Model(&model.SharedItem{}).Where("patient_id = ? AND is_active = true", patientID)
 	plans := tx.Where(
 		"patient_id = ? AND due_at > ? AND outcome = ? AND delivery_state = ? AND swept_at IS NULL",
 		patientID, now, model.OutcomeNone, model.DeliveryUnknown,
 	)
+	activeDue := tx.Model(&model.Occurrence{}).Where(
+		"patient_id = ? AND due_at <= ? AND outcome IN ? AND notify_observer = true AND (swept_at IS NULL OR delivery_state = ?)",
+		patientID, now, []string{model.OutcomeNone, model.OutcomeSnoozed}, model.DeliveryUnknown,
+	)
 	// NOT IN dengan daftar kosong bukan SQL sah; daftar kosong = semua obat sudah tidak ada.
 	if len(keep) > 0 {
 		items = items.Where("id NOT IN ?", keep)
 		plans = plans.Where("item_id NOT IN ?", keep)
+		activeDue = activeDue.Where("item_id NOT IN ?", keep)
 	}
-	if err := items.Updates(map[string]any{"is_active": false, "updated_at": now}).Error; err != nil {
-		return err
+
+	// Cari dosis aktif yang sempat membunyikan pengingat di HP Observer agar bisa dikirim `dose_dismiss`.
+	var activeRows []struct {
+		ID                  string     `gorm:"column:id"`
+		ObserverRemindCount int        `gorm:"column:observer_remind_count"`
+		SweptAt             *time.Time `gorm:"column:swept_at"`
 	}
-	return plans.Delete(&model.Occurrence{}).Error
+	if err := activeDue.Select("id, observer_remind_count, swept_at").Scan(&activeRows).Error; err != nil {
+		return false, nil, err
+	}
+	var dismissed []DismissedOccurrence
+	if len(activeRows) > 0 {
+		ids := make([]string, len(activeRows))
+		for i, row := range activeRows {
+			ids[i] = row.ID
+			if row.SweptAt == nil && row.ObserverRemindCount > 0 {
+				dismissed = append(dismissed, DismissedOccurrence{
+					OccurrenceID: row.ID,
+					Reason:       "removed",
+				})
+			}
+		}
+		res := tx.Model(&model.Occurrence{}).
+			Where("id IN ?", ids).
+			Updates(map[string]any{
+				"notify_observer":         false,
+				"swept_at":                gorm.Expr("COALESCE(swept_at, ?)", now),
+				"observer_next_remind_at": nil,
+			})
+		if res.Error != nil {
+			return false, nil, res.Error
+		}
+		if res.RowsAffected > 0 {
+			pruned = true
+		}
+	}
+
+	itemRes := items.Updates(map[string]any{"is_active": false, "updated_at": now})
+	if itemRes.Error != nil {
+		return false, nil, itemRes.Error
+	}
+	if itemRes.RowsAffected > 0 {
+		pruned = true
+	}
+	planRes := plans.Delete(&model.Occurrence{})
+	if planRes.Error != nil {
+		return false, nil, planRes.Error
+	}
+	if planRes.RowsAffected > 0 {
+		pruned = true
+	}
+	return pruned, dismissed, nil
+}
+
+// pruneOrphanControlVisits menonaktifkan jadwal kontrol aktif lama di server yang sudah tidak ada
+// di HP aktif (mis. pindah ke HP baru tanpa paket atau Mode Privat Penuh). Disimpan secara
+// soft-delete (`deleted_at = now`, `notify_observer = false`) agar aman bila HP lama nanti
+// melakukan resync ulang dengan `client_rev` lebih tinggi.
+func pruneOrphanControlVisits(tx *gorm.DB, patientID string, now time.Time, keep []string) (bool, error) {
+	q := tx.Model(&model.ControlVisit{}).
+		Where("patient_id = ? AND deleted_at IS NULL AND status IN ?",
+			patientID, []string{model.ControlWaitingTicket, model.ControlScheduled, model.ControlInProgress})
+	if len(keep) > 0 {
+		q = q.Where("id NOT IN ?", keep)
+	}
+	res := q.Updates(map[string]any{
+		"deleted_at":        now,
+		"notify_observer":   false,
+		"need_help_booking": false,
+		"updated_at":        now,
+	})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+// PruneAllActivePlans membersihkan seluruh rencana obat & jadwal kontrol aktif milik patient
+// tanpa menghapus riwayat kepatuhan masa lalu. Dipakai saat pindah HP selesai tanpa paket data.
+func PruneAllActivePlans(tx *gorm.DB, patientID string, now time.Time) (bool, []DismissedOccurrence, error) {
+	prunedItems, dismissed, err := pruneOrphans(tx, patientID, now, nil)
+	if err != nil {
+		return false, nil, err
+	}
+	prunedControls, err := pruneOrphanControlVisits(tx, patientID, now, nil)
+	if err != nil {
+		return false, nil, err
+	}
+	return prunedItems || prunedControls, dismissed, nil
 }
 
 // sameSlot: baris lama dan kiriman menunjuk patient, item, dan jadwal yang sama. due_at dibanding

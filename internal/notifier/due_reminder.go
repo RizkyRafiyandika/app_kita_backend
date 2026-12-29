@@ -1,6 +1,7 @@
 package notifier
 
 import (
+	"app-kita/internal/config"
 	"app-kita/internal/model"
 	"context"
 	"encoding/base64"
@@ -197,6 +198,10 @@ func BuildDoseDueItem(
 		data["patient_offline"] = "1"
 		if c.LastSyncAt != nil {
 			data["last_sync_at"] = c.LastSyncAt.UTC().Format(time.RFC3339)
+		}
+		if nextCount >= config.ActiveMonitoringPolicy().OfflineMuteActionMinRemind {
+			data["suggest_pause"] = "1"
+			data["pause_action_label"] = "Jeda sampai aktif"
 		}
 	}
 	if full {

@@ -53,4 +53,5 @@ type ControlSweepCandidate struct {
 	ScheduledLocalLabel *string
 	ReferralExpiresDate *string
 	NeedHelpBooking     bool
+	LastSyncAt          *time.Time
 }

@@ -27,8 +27,9 @@ const (
 	NotifDoseDue               = "dose_due"
 	NotifDoseDismiss           = "dose_dismiss"
 	NotifSyncRequest           = "sync_request"
-	NotifDeviceTransferRequest = "device_transfer_request"
-	NotifSessionRevoked        = "session_revoked"
+	NotifDeviceTransferRequest  = "device_transfer_request"
+	NotifDeviceTransferredEmpty = "device_transferred_empty"
+	NotifSessionRevoked         = "session_revoked"
 )
 
 type NotifPayload struct {

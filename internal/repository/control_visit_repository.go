@@ -71,7 +71,7 @@ func (r *controlVisitRepository) FindDueWarTickets(ctx context.Context, now, hor
 		       c.public_label, c.status, c.target_date,
 		       c.ticket_open_at, c.ticket_open_label,
 		       c.scheduled_at, c.scheduled_local_date, c.scheduled_local_label,
-		       c.referral_expires_date, c.need_help_booking
+		       c.referral_expires_date, c.need_help_booking, u.last_sync_at
 		FROM control_visits c
 		JOIN users u ON u.id = c.patient_id
 		WHERE c.deleted_at IS NULL
@@ -92,7 +92,7 @@ func (r *controlVisitRepository) FindUpcomingTomorrow(ctx context.Context, from,
 		       c.public_label, c.status, c.target_date,
 		       c.ticket_open_at, c.ticket_open_label,
 		       c.scheduled_at, c.scheduled_local_date, c.scheduled_local_label,
-		       c.referral_expires_date, c.need_help_booking
+		       c.referral_expires_date, c.need_help_booking, u.last_sync_at
 		FROM control_visits c
 		JOIN users u ON u.id = c.patient_id
 		WHERE c.deleted_at IS NULL
@@ -113,7 +113,7 @@ func (r *controlVisitRepository) FindExpiringReferrals(ctx context.Context, from
 		       c.public_label, c.status, c.target_date,
 		       c.ticket_open_at, c.ticket_open_label,
 		       c.scheduled_at, c.scheduled_local_date, c.scheduled_local_label,
-		       c.referral_expires_date, c.need_help_booking
+		       c.referral_expires_date, c.need_help_booking, u.last_sync_at
 		FROM control_visits c
 		JOIN users u ON u.id = c.patient_id
 		WHERE c.deleted_at IS NULL

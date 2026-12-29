@@ -68,14 +68,15 @@ func (s *syncService) Sync(ctx context.Context, patientID, deviceID string, req 
 	}
 
 	result, err := s.repo.Sync(ctx, repository.SyncInput{
-		PatientID:     patientID,
-		DeviceID:      deviceID,
-		Now:           now,
-		HorizonUntil:  req.HorizonUntil,
-		Items:         req.Items,
-		Occurrences:   req.Occurrences,
-		ControlVisits: req.ControlVisits,
-		ActiveItemIDs: req.ActiveItemIDs,
+		PatientID:             patientID,
+		DeviceID:              deviceID,
+		Now:                   now,
+		HorizonUntil:          req.HorizonUntil,
+		Items:                 req.Items,
+		Occurrences:           req.Occurrences,
+		ControlVisits:         req.ControlVisits,
+		ActiveItemIDs:         req.ActiveItemIDs,
+		ActiveControlVisitIDs: req.ActiveControlVisitIDs,
 	})
 	if errors.Is(err, repository.ErrDeviceInactive) {
 		return model.SyncResponse{}, ErrDeviceInactive
@@ -132,8 +133,8 @@ func (s *syncService) notifyAndInvalidateObservers(ctx context.Context, patientI
 	}
 
 	// `dose_due` dan `dose_dismiss` sudah membawa refresh=observed_today; kirim `observed_sync`
-	// hanya jika sync membawa perubahan lain (atau mereset mute offline) tanpa push dosis aktif/dismiss.
-	if (result.Accepted > 0 || result.OfflineMuteReset) && result.EnqueuedOutbox == 0 && len(result.Dismissed) == 0 {
+	// hanya jika sync membawa perubahan lain (atau mereset mute offline / memangkas orphan) tanpa push dosis aktif/dismiss.
+	if (result.Accepted > 0 || result.Pruned || result.OfflineMuteReset) && result.EnqueuedOutbox == 0 && len(result.Dismissed) == 0 {
 		for _, obsID := range observerIDs {
 			if err := s.links.EnqueueOutbox(ctx, &model.NotificationOutbox{
 				ID:           newID(),
@@ -181,6 +182,17 @@ func validateSync(req model.SyncRequest, now time.Time) error {
 		for i, id := range *req.ActiveItemIDs {
 			if !isUUID(id) {
 				return fmt.Errorf("%w: active_item_ids[%d] harus UUID", ErrValidation, i)
+			}
+		}
+	}
+
+	if req.ActiveControlVisitIDs != nil {
+		if len(*req.ActiveControlVisitIDs) > maxSyncControlVisits {
+			return fmt.Errorf("%w: active_control_visit_ids maksimal %d", ErrValidation, maxSyncControlVisits)
+		}
+		for i, id := range *req.ActiveControlVisitIDs {
+			if !isUUID(id) {
+				return fmt.Errorf("%w: active_control_visit_ids[%d] harus UUID", ErrValidation, i)
 			}
 		}
 	}

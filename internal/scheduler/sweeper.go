@@ -2,12 +2,14 @@ package scheduler
 
 import (
 	"app-kita/internal/cache"
+	"app-kita/internal/config"
 	"app-kita/internal/model"
 	"app-kita/internal/notifier"
 	"app-kita/internal/repository"
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +60,7 @@ func (s *Sweeper) SetNow(fn func() time.Time) { s.now = fn }
 
 func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 	now := s.now()
+	policy := config.ActiveMonitoringPolicy()
 	enqueued := 0
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -117,11 +120,16 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 
 			switch {
 			case c.Status != model.StatusNoReport: // data segar: boleh menyimpulkan
-				for _, observerID := range observers {
-					if err := enqueue(buildOverdueItem(ctx, c, observerID)); err != nil {
-						return fmt.Errorf("enqueue overdue occ %s obs %s: %w", c.ID, observerID, err)
+				for _, obs := range observers {
+					if err := enqueue(buildOverdueItem(ctx, c, obs.ObserverID)); err != nil {
+						return fmt.Errorf("enqueue overdue occ %s obs %s: %w", c.ID, obs.ObserverID, err)
 					}
 				}
+				swept = append(swept, c.ID)
+
+			case c.LastSyncAt != nil && now.Sub(*c.LastSyncAt) >= policy.LongOfflineSuppressAfter:
+				// Rem otomatis: HP Patient sudah mati/offline >= LongOfflineSuppressAfter (24 jam).
+				// Jangan spam NO_REPORT di tiap jam minum; cukup ringkasan CONTACT_LOST harian.
 				swept = append(swept, c.ID)
 
 			case c.SyncRequestedAt == nil: // data basi: tanya HP dulu
@@ -134,9 +142,12 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 				syncRequested = append(syncRequested, c.ID)
 
 			case !now.Before(c.SyncRequestedAt.Add(syncRequestGrace)): // HP tidak menjawab
-				for _, observerID := range observers {
-					if err := enqueue(buildNoReportItem(ctx, c, observerID)); err != nil {
-						return fmt.Errorf("enqueue no_report occ %s obs %s: %w", c.ID, observerID, err)
+				for _, obs := range observers {
+					if obs.MutedWhileOffline {
+						continue
+					}
+					if err := enqueue(buildNoReportItem(ctx, c, obs.ObserverID)); err != nil {
+						return fmt.Errorf("enqueue no_report occ %s obs %s: %w", c.ID, obs.ObserverID, err)
 					}
 				}
 				noReport = append(noReport, c.ID)
@@ -173,9 +184,9 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 			if err != nil {
 				return fmt.Errorf("cari observer occ %s: %w", c.ID, err)
 			}
-			for _, observerID := range observers {
-				if err := enqueue(buildLateReportItem(ctx, c, observerID)); err != nil {
-					return fmt.Errorf("enqueue late_report occ %s obs %s: %w", c.ID, observerID, err)
+			for _, obs := range observers {
+				if err := enqueue(buildLateReportItem(ctx, c, obs.ObserverID)); err != nil {
+					return fmt.Errorf("enqueue late_report occ %s obs %s: %w", c.ID, obs.ObserverID, err)
 				}
 			}
 			settled = append(settled, c.ID)
@@ -185,7 +196,7 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 		}
 
 		// --- Bagian 3: device diam -> CONTACT_LOST per Observer ---
-		stale, err := devRepo.FindStaleDevices(ctx, now.Add(-contactLostThreshold))
+		stale, err := devRepo.FindStaleDevices(ctx, now.Add(-policy.ContactLostAfter))
 		if err != nil {
 			return fmt.Errorf("cari device diam: %w", err)
 		}
@@ -202,15 +213,19 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 			if err != nil {
 				return fmt.Errorf("nama patient device %s: %w", dev.ID, err)
 			}
-			for _, observerID := range observers {
-				if err := enqueue(buildContactLostItem(ctx, dev, name, observerID, now)); err != nil {
-					return fmt.Errorf("enqueue contact_lost dev %s obs %s: %w", dev.ID, observerID, err)
+			for _, obs := range observers {
+				// Jika Observer sudah menekan "Jeda sampai aktif", diamkan juga CONTACT_LOST harian.
+				if obs.MutedWhileOffline {
+					continue
+				}
+				if err := enqueue(buildContactLostItem(ctx, dev, name, obs.ObserverID, now, policy)); err != nil {
+					return fmt.Errorf("enqueue contact_lost dev %s obs %s: %w", dev.ID, obs.ObserverID, err)
 				}
 			}
 		}
 
 		// --- Bagian 4: pengingat jadwal kontrol dokter & daftar antrean ke keluarga ---
-		if err := sweepControlVisits(ctx, ctrlRepo, observersOf, enqueue, now); err != nil {
+		if err := sweepControlVisits(ctx, ctrlRepo, observersOf, enqueue, now, policy); err != nil {
 			return err
 		}
 		return nil
@@ -225,19 +240,19 @@ func (s *Sweeper) Tick(ctx context.Context) (int, error) {
 }
 
 // cachedObservers: satu query family_links per patient per tick, walau patient itu punya banyak
-// occurrence overdue.
-func cachedObservers(ctx context.Context, links repository.FamilyLinkRepository) func(patientID string) ([]string, error) {
-	cache := map[string][]string{}
-	return func(patientID string) ([]string, error) {
-		if ids, ok := cache[patientID]; ok {
-			return ids, nil
+// occurrence overdue. Membawa status `MutedWhileOffline` per Observer.
+func cachedObservers(ctx context.Context, links repository.FamilyLinkRepository) func(patientID string) ([]model.ActiveObserver, error) {
+	cache := map[string][]model.ActiveObserver{}
+	return func(patientID string) ([]model.ActiveObserver, error) {
+		if list, ok := cache[patientID]; ok {
+			return list, nil
 		}
-		ids, err := links.FindActiveObserverIDs(ctx, patientID)
+		list, err := links.FindActiveObservers(ctx, patientID)
 		if err != nil {
 			return nil, err
 		}
-		cache[patientID] = ids
-		return ids, nil
+		cache[patientID] = list
+		return list, nil
 	}
 }
 
@@ -369,9 +384,30 @@ func buildLateReportItem(ctx context.Context, c *model.SweepCandidate, observerI
 	}
 }
 
-func buildContactLostItem(ctx context.Context, dev *model.Device, patientName, observerID string, now time.Time) *model.NotificationOutbox {
+func buildContactLostItem(ctx context.Context, dev *model.Device, patientName, observerID string, now time.Time, policy config.MonitoringPolicy) *model.NotificationOutbox {
 	day := now.Format("2006-01-02")
 	msg := notifier.Render(ctx, model.TplDeviceContactLost, notifier.Vars{"patient_name": nameOrDefault(patientName)})
+	data := map[string]string{
+		"device_id":              dev.ID,
+		"patient_id":             dev.UserID,
+		"last_seen_at":           dev.LastSeenAt.UTC().Format(time.RFC3339),
+		"type":                   model.ContactLost,
+		notifier.DataKeyPriority: model.PriorityNormal,
+		notifier.DataKeyChannel:  model.AndroidChannelFamilyAlert,
+		notifier.DataKeyRoute:    notifier.RouteObserved(dev.UserID),
+	}
+	offlineDur := now.Sub(dev.LastSeenAt)
+	if offlineDur >= policy.SuggestPauseAfter {
+		data["suggest_pause"] = "1"
+		data["pause_action_label"] = "Jeda sampai aktif"
+		data["offline_hours"] = strconv.Itoa(int(offlineDur.Hours()))
+		data[notifier.DataKeyDialog] = "1"
+		data[notifier.DataKeyDialogMode] = notifier.DialogModeInfo
+		data[notifier.DataKeyDialogBadge] = "HP tidak aktif"
+		data[notifier.DataKeyDialogTone] = "warning"
+		data[notifier.DataKeyDialogIcon] = "warning"
+		data[notifier.DataKeyDialogAction] = "Cek status"
+	}
 	return &model.NotificationOutbox{
 		ID:           uuid.Must(uuid.NewV7()).String(),
 		TargetUserID: observerID,
@@ -380,15 +416,7 @@ func buildContactLostItem(ctx context.Context, dev *model.Device, patientName, o
 			Title: msg.Title,
 			Body:  msg.Body,
 			// Jam terakhir terlihat dikirim lewat data supaya klien memformatnya di zona Observer.
-			Data: map[string]string{
-				"device_id":              dev.ID,
-				"patient_id":             dev.UserID,
-				"last_seen_at":           dev.LastSeenAt.UTC().Format(time.RFC3339),
-				"type":                   model.ContactLost,
-				notifier.DataKeyPriority: model.PriorityNormal,
-				notifier.DataKeyChannel:  model.AndroidChannelFamilyAlert,
-				notifier.DataKeyRoute:    notifier.RouteObserved(dev.UserID),
-			},
+			Data:       data,
 			TTLSeconds: int(contactLostTTL / time.Second),
 		},
 	}
@@ -426,10 +454,18 @@ func controlLabelOrDefault(label *string) string {
 func sweepControlVisits(
 	ctx context.Context,
 	ctrlRepo repository.ControlVisitRepository,
-	observersOf func(patientID string) ([]string, error),
+	observersOf func(patientID string) ([]model.ActiveObserver, error),
 	enqueue func(*model.NotificationOutbox) error,
 	now time.Time,
+	policy config.MonitoringPolicy,
 ) error {
+	isLongOffline := func(lastSync *time.Time) bool {
+		return lastSync != nil && now.Sub(*lastSync) >= policy.LongOfflineSuppressAfter
+	}
+	isOfflineStale := func(lastSync *time.Time) bool {
+		return lastSync != nil && now.Sub(*lastSync) >= policy.ContactLostAfter
+	}
+
 	// 4a. Daftar antrean (H-15 menit sebelum ticket_open_at)
 	warRows, err := ctrlRepo.FindDueWarTickets(ctx, now, now.Add(15*time.Minute))
 	if err != nil {
@@ -437,7 +473,7 @@ func sweepControlVisits(
 	}
 	for i := range warRows {
 		c := &warRows[i]
-		if c.TicketOpenAt == nil {
+		if c.TicketOpenAt == nil || isLongOffline(c.LastSyncAt) {
 			continue
 		}
 		observers, err := observersOf(c.PatientID)
@@ -453,7 +489,11 @@ func sweepControlVisits(
 			"control_label": controlLabelOrDefault(c.PublicLabel),
 			"local_label":   localTime,
 		})
-		for _, obsID := range observers {
+		for _, obs := range observers {
+			if obs.MutedWhileOffline && isOfflineStale(c.LastSyncAt) {
+				continue
+			}
+			obsID := obs.ObserverID
 			item := &model.NotificationOutbox{
 				ID:           uuid.Must(uuid.NewV7()).String(),
 				TargetUserID: obsID,
@@ -486,7 +526,7 @@ func sweepControlVisits(
 	}
 	for i := range upRows {
 		c := &upRows[i]
-		if c.ScheduledAt == nil {
+		if c.ScheduledAt == nil || isLongOffline(c.LastSyncAt) {
 			continue
 		}
 		observers, err := observersOf(c.PatientID)
@@ -507,7 +547,11 @@ func sweepControlVisits(
 			"local_date":    localDate,
 			"local_label":   localTime,
 		})
-		for _, obsID := range observers {
+		for _, obs := range observers {
+			if obs.MutedWhileOffline && isOfflineStale(c.LastSyncAt) {
+				continue
+			}
+			obsID := obs.ObserverID
 			item := &model.NotificationOutbox{
 				ID:           uuid.Must(uuid.NewV7()).String(),
 				TargetUserID: obsID,
@@ -542,7 +586,7 @@ func sweepControlVisits(
 	}
 	for i := range refRows {
 		c := &refRows[i]
-		if c.ReferralExpiresDate == nil || *c.ReferralExpiresDate == "" {
+		if c.ReferralExpiresDate == nil || *c.ReferralExpiresDate == "" || isLongOffline(c.LastSyncAt) {
 			continue
 		}
 		observers, err := observersOf(c.PatientID)
@@ -554,7 +598,11 @@ func sweepControlVisits(
 			"control_label": controlLabelOrDefault(c.PublicLabel),
 			"referral_date": *c.ReferralExpiresDate,
 		})
-		for _, obsID := range observers {
+		for _, obs := range observers {
+			if obs.MutedWhileOffline && isOfflineStale(c.LastSyncAt) {
+				continue
+			}
+			obsID := obs.ObserverID
 			item := &model.NotificationOutbox{
 				ID:           uuid.Must(uuid.NewV7()).String(),
 				TargetUserID: obsID,

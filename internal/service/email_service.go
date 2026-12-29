@@ -275,7 +275,7 @@ func (s *emailService) ConfirmTransferCode(ctx context.Context, p authn.Principa
 			if err := tx.SetEmailVerified(ctx, p.UserID, now); err != nil {
 				return err
 			}
-			return s.transfers.complete(ctx, tx, t, now)
+			return s.transfers.complete(ctx, tx, t, now, false)
 		})
 	if err != nil {
 		return nil, err

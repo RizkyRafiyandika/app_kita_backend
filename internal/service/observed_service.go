@@ -1,6 +1,7 @@
 package service
 
 import (
+	"app-kita/internal/config"
 	"app-kita/internal/model"
 	"app-kita/internal/repository"
 	"context"
@@ -664,7 +665,7 @@ func (s *observedService) contact(ctx context.Context, patientID string, now tim
 		c.State = model.ContactNeverSynced
 	case device == nil:
 		c.State = model.ContactNoDevice
-	case now.Sub(device.LastSeenAt) > contactLostAfter:
+	case now.Sub(device.LastSeenAt) > config.ActiveMonitoringPolicy().ContactLostAfter:
 		c.State = model.ContactLost
 	default:
 		c.State = model.ContactOK

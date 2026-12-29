@@ -2,6 +2,7 @@ package service
 
 import (
 	"app-kita/internal/model"
+	"app-kita/internal/repository"
 	"context"
 	"sort"
 	"time"
@@ -166,6 +167,14 @@ func (f *fakeAuthRepo) DeleteTransferPackagesBefore(_ context.Context, before ti
 		}
 	}
 	return n, nil
+}
+
+func (f *fakeAuthRepo) PrunePatientPlansOnEmptyTransfer(_ context.Context, _ string, _ time.Time) (bool, []repository.DismissedOccurrence, error) {
+	return false, nil, nil
+}
+
+func (f *fakeAuthRepo) FindActiveObserverIDsForPatient(_ context.Context, _ string) ([]string, error) {
+	return nil, nil
 }
 
 func (f *fakeAuthRepo) DeleteExpiredRefreshTokensBefore(_ context.Context, before time.Time) (int64, error) {

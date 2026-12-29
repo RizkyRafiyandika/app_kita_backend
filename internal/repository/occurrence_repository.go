@@ -127,6 +127,7 @@ func (r *occurrenceRepository) ClaimOverdue(ctx context.Context, asOf time.Time,
 		`+sweepItemJoin+`
 		WHERE o.outcome IN ('NONE', 'SNOOZED') AND o.swept_at IS NULL
 		  AND o.no_report_at IS NULL
+		  AND COALESCE(s.is_active, true) = true
 		  AND o.due_at < ?
 		  AND o.due_at + make_interval(mins => o.window_min) < ?
 		  AND o.due_at < u.horizon_until
@@ -200,6 +201,7 @@ const dueReminderReadyPredicate = `
 	  AND o.outcome IN ('NONE', 'SNOOZED')
 	  AND o.notify_observer = true
 	  AND o.swept_at IS NULL
+	  AND COALESCE(s.is_active, true) = true
 	  AND o.due_at + make_interval(mins => o.window_min) > ?
 	  AND o.due_at < u.horizon_until
 	  AND (o.snoozed_until IS NULL OR o.snoozed_until <= ?)
