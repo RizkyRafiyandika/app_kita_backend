@@ -190,7 +190,7 @@ func (s *manageService) CreateProposal(ctx context.Context, proposedBy string, r
 					"expires_at":     p.ExpiresAt.UTC().Format(time.RFC3339),
 					"observer_name":  observerName,
 					notifier.DataKeyChannel:   model.AndroidChannelFamilyAlert,
-					notifier.DataKeyRoute:     notifier.RouteFamily,
+					notifier.DataKeyRoute:     notifier.RouteFamilyManage,
 					notifier.DataKeyRefresh:   "proposal",
 					notifier.DataKeyDedupeKey: "proposal:" + p.ID,
 				}),
