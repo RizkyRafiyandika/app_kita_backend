@@ -1,22 +1,20 @@
 package repository_test
 
-import "testing"
-import "github.com/pressly/goose/v3"
+import (
+	"app-kita/internal/testdb"
+	"testing"
+
+	"github.com/pressly/goose/v3"
+)
 
 // TestMigrations_RoundTrip adalah versi otomatis dari "sengaja rusak -> merah -> benerin ->
 // hijau" (§7.0 F0): down lalu up lagi harus balik ke versi yang sama persis. Kalau nanti ada
 // migration baru yang Down-nya salah/gak lengkap, test ini merah sebelum nyampe production.
 //
-// Latihan manual versi ini sudah dilakukan langsung pas nulis 00004_create_occurrences.sql:
-// DDL literal dari draft PRD dites ke Postgres asli, gagal ("generation expression is not
-// immutable"), dibenerin, dites lagi sampai hijau. Lihat komentar di file migration itu.
+// Dijalankan pada schema sementara terisolasi agar goose.Down tidak pernah menghapus tabel di
+// schema `public` saat package lain (routes, service, scheduler) berjalan paralel.
 func TestMigrations_RoundTrip(t *testing.T) {
-	db := setupTestDB(t) // helper sudah goose.Up penuh
-
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("ambil *sql.DB dari gorm: %v", err)
-	}
+	sqlDB := testdb.OpenIsolatedSQL(t)
 
 	before, err := goose.GetDBVersion(sqlDB)
 	if err != nil {
